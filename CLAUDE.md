@@ -51,6 +51,7 @@ docs/             architecture.md, data_dictionary.md
 - Generate with `python scripts/generate_synthetic_data.py`. Output goes to `data/synthetic/`.
 - Approved simulation defaults live in `configs/data_config.yaml`; columns in `src/data/schema.py`.
 - `predicted_service_time_ahead` and `current_patient_remaining_time` are deliberately empty until step 6. Never fill them from actual durations.
+- `booked_ahead_upcoming` (Stage 2 feature): booked slots due in the next 120 minutes that will take priority over the patient; 0 for on-time online patients.
 - `visit_ids_ahead`, `current_patient_visit_id`, `current_patient_elapsed_time` are for filling those two; the IDs are not model features.
 - Five linked CSVs: `patient_visits`, `consultation_records`, `doctor_schedules`, `queue_events`, `waiting_time_training`. Full schema and generation rules: spec §6.
 - Keep the seed and generation config reproducible. No direct patient identifiers.

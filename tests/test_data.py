@@ -35,6 +35,7 @@ def test_same_seed_gives_identical_files(cfg, data_dir, tmp_path):
 @pytest.mark.parametrize("table, column, value, message", [
     ("waiting_time_training", "actual_waiting_time", 9999.0, "start - reference"),
     ("waiting_time_training", "predicted_service_time_ahead", 10.0, "must stay empty"),
+    ("waiting_time_training", "booked_ahead_upcoming", 99, "differs from the bookings"),
     ("consultation_records", "actual_consultation_time", 500.0, "differs from end - start"),
     ("patient_visits", "visit_status", "Unknown", "unexpected visit_status"),
     ("queue_events", "event_type", None, "unexpected empty value"),

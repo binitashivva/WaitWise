@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from src.data.schema import (CATEGORIES, COLUMNS, PATIENT_TYPES, STAGE1_DERIVED,
@@ -78,6 +79,7 @@ def validate(frames: dict[str, pd.DataFrame], cfg: dict) -> Report:
     _visits(report, visits, records, cfg)
     _consultations(report, visits, records, schedules, cfg)
     _snapshots(report, visits, records, snaps, cfg)
+    _upcoming_bookings(report, visits, events, snaps, cfg)
     report.none(~events["affected_visit_id"].dropna().isin(visits["visit_id"]),
                 "queue_events: unknown affected_visit_id")
     report.none(events["queue_position"].notna()
@@ -258,10 +260,43 @@ def _snapshots(report: Report, visits: pd.DataFrame, records: pd.DataFrame,
         counted = (kinds == kind).groupby(listed["row"]).sum().reindex(snaps.index, fill_value=0)
         report.none(snaps[column] != counted, f"{column} differs from the listed visits")
 
-    for column in ["patients_ahead", "doctor_recent_patient_count", "emergency_queue_count",
+    for column in ["booked_ahead_upcoming", "patients_ahead", "doctor_recent_patient_count", "emergency_queue_count",
                    "break_time_remaining", "minutes_until_next_break",
                    "current_patient_elapsed_time", "doctor_recent_avg_service_time"]:
         report.none(snaps[column] < 0, f"negative {column}")
     report.none((snaps["doctor_recent_patient_count"] == 0)
                 != snaps["doctor_recent_avg_service_time"].isna(),
                 "recent average and recent count disagree")
+
+
+def _upcoming_bookings(report: Report, visits: pd.DataFrame, events: pd.DataFrame,
+                       snaps: pd.DataFrame, cfg: dict) -> None:
+    """Recompute booked_ahead_upcoming from the visit list and cancellation events."""
+    window = np.timedelta64(cfg["snapshots"]["upcoming_booked_window_minutes"], "m")
+    grace = cfg["online"]["priority_grace_minutes"]
+
+    cancellations = events[events["event_type"] == "cancellation"]
+    cancelled_at = dict(zip(cancellations["affected_visit_id"],
+                            times(cancellations["event_timestamp"])))
+    online = visits[visits["appointment_type"] == "Online"]
+    booked = pd.DataFrame({
+        "doctor_id": online["doctor_id"], "date": online["appointment_date"],
+        "slot": times(online["appointment_time"]),
+        "cancelled": pd.to_datetime(online["visit_id"].map(cancelled_at)),
+    })
+    days = {key: (day["slot"].to_numpy(), day["cancelled"].to_numpy())
+            for key, day in booked.groupby(["doctor_id", "date"])}
+
+    now = times(snaps["prediction_timestamp"])
+    late = gap(times(snaps["queue_entry_time"]), times(snaps["scheduled_appointment_time"])) > grace
+    applies = (snaps["appointment_type"] == "Walk-in") | late
+
+    expected = np.zeros(len(snaps), dtype=int)
+    rows = zip(snaps["doctor_id"], snaps["prediction_timestamp"].str[:10], now.to_numpy(), applies)
+    for index, (doctor, date, at, counts) in enumerate(rows):
+        if counts and (doctor, date) in days:
+            slot, cancelled = days[(doctor, date)]
+            # A missing cancellation time compares as False, so it stays booked.
+            expected[index] = ((slot > at) & (slot <= at + window) & ~(cancelled <= at)).sum()
+    report.none(snaps["booked_ahead_upcoming"] != expected,
+                "booked_ahead_upcoming differs from the bookings")

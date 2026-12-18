@@ -84,6 +84,7 @@ events:
 snapshots:
   max_per_visit: 6                 # queue entry plus sampled later events
   recent_window_minutes: 60
+  upcoming_booked_window_minutes: 120  # for booked_ahead_upcoming
 
 missing:
   patient_type_rate: 0.02

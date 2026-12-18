@@ -38,6 +38,7 @@ COLUMNS = {
         # empty until Stage 1 exists (build step 6); these allow filling them.
         "visit_ids_ahead", "current_patient_visit_id",
         "current_patient_elapsed_time", "minutes_until_next_break",
+        "booked_ahead_upcoming",
     ],
 }
 

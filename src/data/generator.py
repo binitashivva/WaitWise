@@ -188,6 +188,18 @@ class DoctorDay:
                 result.append(other)
         return sorted(result, key=lambda v: (v.slot if v.online else v.arrival, v.number))
 
+    def booked_upcoming(self, target: Visit, now: int) -> int:
+        """Booked slots due soon that will take priority over the target.
+
+        Uses only the booking list and cancellations known at `now`, never
+        whether those patients will actually arrive. Zero for an online target
+        holding slot priority: its earlier slots are already counted as ahead.
+        """
+        if self.priority(target)[0] == 0:
+            return 0
+        horizon = now + self.cfg["snapshots"]["upcoming_booked_window_minutes"] * 60
+        return sum(v.online and not v.cancelled and now < v.slot <= horizon for v in self.visits)
+
     def availability(self, now: int) -> str:
         if self.emergency_end is not None:
             return "Emergency"
@@ -238,6 +250,7 @@ class DoctorDay:
             "current_patient_elapsed_time":
                 None if self.current is None else minutes(now - self.current.start),
             "minutes_until_next_break": None if next_break is None else minutes(next_break - now),
+            "booked_ahead_upcoming": self.booked_upcoming(target, now),
         })
 
     # ----- simulation -------------------------------------------------------
