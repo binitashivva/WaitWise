@@ -1,6 +1,14 @@
 __pycache__/
 *.pyc
+.pytest_cache/
 .env
 .venv/
-data/synthetic/*.csv
-data/synthetic/*.parquet
+
+# Data: never commit generated, processed or real hospital records.
+# Each rule covers all subfolders.
+data/raw/
+data/processed/
+data/synthetic/
+
+# Trained models and evaluation output
+artifacts/

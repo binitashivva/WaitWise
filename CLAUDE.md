@@ -6,14 +6,14 @@ OPD patient waiting-time prediction: a two-stage ML system (consultation duratio
 
 **[PROJECT_SPEC.md](PROJECT_SPEC.md) is the source of truth** for methodology, architecture, data schema and research papers. Read the relevant section before implementing. Never silently assume anything marked **TBD**; ask.
 
-**Current state:** planning only. No code, `requirements.txt` or configs exist yet, so the paths and commands below are proposed, not runnable.
+**Current state:** synthetic data generation and validation are built (build step 3). Everything else below is still proposed.
 
 ## Commands
 
 | Task | Command |
 |---|---|
-| Setup (PowerShell) | `python -m venv .venv; .\.venv\Scripts\Activate.ps1; pip install -r requirements.txt` (once `requirements.txt` exists) |
-| Python / package versions | TBD |
+| Setup (PowerShell) | `uv venv --python 3.12 .venv; uv pip install --python .venv -r requirements.txt; .\.venv\Scripts\Activate.ps1` |
+| Python / package versions | 3.12; pinned in `requirements.txt` |
 | Generate synthetic data | `python scripts/generate_synthetic_data.py` |
 | Validate data | `python scripts/validate_data.py` |
 | Train | `python scripts/train_stage1.py`, then `python scripts/train_stage2.py` |
@@ -24,15 +24,15 @@ OPD patient waiting-time prediction: a two-stage ML system (consultation duratio
 | Build | TBD |
 | Lint / format | TBD |
 
-Script CLI arguments are TBD. Update this table as commands become real.
+Activate `.venv` first. Generate, validate and test work now; the other scripts do not exist yet. Generate takes `--config`, `--out-dir`, `--seed`; validate takes `--config`, `--data-dir`. Update this table as commands become real.
 
-## Layout (proposed, spec §7.1)
+## Layout (spec §7.1; only the data parts exist)
 
 ```
 configs/          data_config.yaml, model_config.yaml, app_config.yaml
 data/             raw/, synthetic/, processed/
 scripts/          CLI entry points (see Commands)
-src/data/         generator, validation, preprocessing
+src/data/         schema, generator, validation; preprocessing (not built)
 src/features/     stage1_features, stage2_features
 src/models/       stage1/, stage2/
 src/evaluation/   metrics, reports
@@ -48,7 +48,10 @@ docs/             architecture.md, data_dictionary.md
 
 ## Synthetic data
 
-- Generate with `python scripts/generate_synthetic_data.py` (script not built yet). Output goes to `data/synthetic/`.
+- Generate with `python scripts/generate_synthetic_data.py`. Output goes to `data/synthetic/`.
+- Approved simulation defaults live in `configs/data_config.yaml`; columns in `src/data/schema.py`.
+- `predicted_service_time_ahead` and `current_patient_remaining_time` are deliberately empty until step 6. Never fill them from actual durations.
+- `visit_ids_ahead`, `current_patient_visit_id`, `current_patient_elapsed_time` are for filling those two; the IDs are not model features.
 - Five linked CSVs: `patient_visits`, `consultation_records`, `doctor_schedules`, `queue_events`, `waiting_time_training`. Full schema and generation rules: spec §6.
 - Keep the seed and generation config reproducible. No direct patient identifiers.
 - **Do not commit generated CSV/Parquet files.**
@@ -80,8 +83,14 @@ docs/             architecture.md, data_dictionary.md
 
 Full register: spec §7.8.
 
-- **Definitions:** online Stage 2 target/reference timestamp; whether the ongoing consultation counts as "patients ahead"; priority, grace-period, no-show and late re-entry rules.
-- **Data:** visit and doctor counts, specialty proportions, service-time distributions, event frequencies, missing-value and outlier policy.
+Decided for **synthetic data only** (2026-12-18; confirm with the hospital before production):
+
+- Stage 2 target: walk-in = start − prediction time; online = start − later of prediction time and slot.
+- "Patients ahead" includes the ongoing consultation.
+- Priority: emergency, then online patients whose slot is due, then walk-ins; more than 15 minutes late queues as a walk-in.
+
+Still open:
+
 - **Modeling:** interval method, split proportions (70/15/15 proposed only), acceptance thresholds, confidence and fallback formulas, cold-start sample threshold, retraining and drift rules.
 - **Stack:** backend/frontend, database, hosting, auth and API schemas, notification provider and retries, refresh interval.
 - **Other:** project name; verify `[Verify ...]` citation markers and never invent bibliographic details.

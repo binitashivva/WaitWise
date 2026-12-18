@@ -1,0 +1,90 @@
+# Synthetic data defaults, approved 2026-12-18. These are simulation assumptions,
+# not hospital facts; revisit them when anonymized records are available.
+# All durations are in minutes. Clock times are HH:MM.
+seed: 42
+
+period:
+  start_date: "2026-01-01"
+  end_date: "2026-06-30"
+  working_weekdays: [0, 1, 2, 3, 4, 5]   # Monday=0 ... Saturday=5; no holidays
+  weekday_volume_factor: [1.15, 1.05, 1.0, 1.0, 1.0, 0.8]
+
+specialties:
+  Cardiology:
+    code: CAR
+    doctors: 4
+    visits_per_doctor_day: 28
+    online_share: 0.60
+    patient_type_mix: {New: 0.35, Follow-up: 0.45, Report review: 0.20}
+    mean_minutes: {New: 16, Follow-up: 11, Report review: 8}
+    bounds_minutes: [4, 40]
+    emergencies_per_doctor_day: 0.6
+  Gynecology:
+    code: GYN
+    doctors: 4
+    visits_per_doctor_day: 33
+    online_share: 0.60
+    patient_type_mix: {New: 0.35, Follow-up: 0.45, Report review: 0.20}
+    mean_minutes: {New: 13, Follow-up: 9, Report review: 6.5}
+    bounds_minutes: [3, 35]
+    emergencies_per_doctor_day: 0.4
+  Oncology:
+    code: ONC
+    doctors: 3
+    visits_per_doctor_day: 19
+    online_share: 0.75
+    patient_type_mix: {New: 0.25, Follow-up: 0.50, Report review: 0.25}
+    mean_minutes: {New: 25, Follow-up: 16, Report review: 12}
+    bounds_minutes: [5, 60]
+    emergencies_per_doctor_day: 0.2
+
+consultation:
+  coefficient_of_variation: 0.30
+  doctor_factor_range: [0.85, 1.15]
+  late_shift_from: "15:00"      # last two hours of the shift
+  late_shift_factor: 0.95
+
+schedule:
+  shift: ["09:00", "17:00"]     # doctors finish their queue even if it runs over
+  ward_round: ["11:30", "12:00"]
+  lunch: ["13:00", "14:00"]
+
+walk_in:
+  first_registration: "09:00"
+  peak_end: "11:30"
+  registration_close: "15:30"
+  peak_share: 0.70
+  cancel_delay_minutes: [15, 90]   # after registration; ignored if already seen
+
+online:
+  first_slot: "09:00"
+  last_slot: "15:30"
+  booked_days_ahead: [1, 14]
+  arrival_offset_mean: -8
+  arrival_offset_sd: 12
+  arrival_offset_limits: [-45, 60]
+  priority_grace_minutes: 15       # later than this: queued as a walk-in
+  no_show_rate: 0.08
+  no_show_flag_after_minutes: 30
+  no_show_confirm_after_minutes: [61, 75]  # after the latest possible arrival
+
+cancellation:
+  rate: 0.05
+  online_before_day_share: 0.5
+
+events:
+  emergency_mean_minutes: 20
+  emergency_coefficient_of_variation: 0.4
+  emergency_bounds_minutes: [10, 60]
+  late_start_probability: 0.20
+  late_start_minutes: [5, 45]
+  unavailability_probability: 0.04
+  unavailability_minutes: [15, 60]
+
+snapshots:
+  max_per_visit: 6                 # queue entry plus sampled later events
+  recent_window_minutes: 60
+
+missing:
+  patient_type_rate: 0.02
+  online_arrival_time_rate: 0.02
