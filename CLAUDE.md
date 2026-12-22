@@ -88,7 +88,7 @@ Decided for **synthetic data only** (2026-12-18; confirm with the hospital befor
 
 - Stage 2 target: walk-in = start − prediction time; online = start − later of prediction time and slot.
 - "Patients ahead" includes the ongoing consultation.
-- Split (confirmed 2026-12-22): 70/15/15 by whole working day, earliest days train (`configs/model_config.yaml`). PROJECT_SPEC.md still lists it as unconfirmed.
+- Split (confirmed 2026-12-22): 70/15/15 by whole working day, earliest days train (`configs/model_config.yaml`).
 - Baseline: remaining time of the ongoing consultation plus, for each patient waiting ahead, the training-period mean consultation time for their specialty and type. It ignores emergencies, breaks and upcoming bookings on purpose.
 - Priority: emergency, then online patients whose slot is due, then walk-ins; more than 15 minutes late queues as a walk-in.
 

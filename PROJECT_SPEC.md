@@ -311,8 +311,8 @@ this project.
     waiting-time error separately.
 -   **TBD:** Final metric set and acceptance thresholds; whether to
     include MAPE from the initial review proposal.
--   **TBD:** Final train/validation/test proportions. A **70/15/15**
-    split was proposed, not confirmed.
+-   Train/validation/test proportions: **70/15/15**, confirmed
+    2026-12-22 and applied by whole working day, earliest days first.
 -   Use chronological/time-aware splitting. Repeated snapshots for the
     same visit must not leak across train/validation/test partitions.
 -   Evaluate on later time periods where possible.
@@ -773,8 +773,8 @@ Do not include identifiers (`patient_id`, `visit_id`, `consultation_id`,
     constructing Stage 2 training data.
 -   Keep repeated snapshots from the same visit within a single data
     partition to prevent leakage.
--   Use chronological/time-aware train/validation/test splits; proposed
-    70/15/15 is **not confirmed**.
+-   Use chronological/time-aware train/validation/test splits; the
+    70/15/15 proportions are confirmed (2026-12-22).
 -   Keep a reproducible synthetic-data seed and generation
     configuration.
 -   **TBD:** Missing-value rates, outlier policy, minimum sample count,
@@ -1049,7 +1049,7 @@ pytest
   Prediction range/interval method    Quantile regression/boosting
                                       candidates; final method TBD
 
-  Train/validation/test proportions   70/15/15 proposed, not confirmed
+  Train/validation/test proportions   70/15/15 confirmed (2026-12-22)
 
   Minimum cold-start records          21-day observation discussed;
                                       sample threshold TBD
