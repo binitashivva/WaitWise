@@ -6,7 +6,7 @@ OPD patient waiting-time prediction: a two-stage ML system (consultation duratio
 
 **[PROJECT_SPEC.md](PROJECT_SPEC.md) is the source of truth** for methodology, architecture, data schema and research papers. Read the relevant section before implementing. Never silently assume anything marked **TBD**; ask.
 
-**Current state:** synthetic data generation and validation are built (build step 3). Everything else below is still proposed.
+**Current state:** synthetic data generation and validation (step 3) and the queue-based baseline with a chronological split (step 4) are built. Everything else below is still proposed.
 
 ## Commands
 
@@ -17,24 +17,24 @@ OPD patient waiting-time prediction: a two-stage ML system (consultation duratio
 | Generate synthetic data | `python scripts/generate_synthetic_data.py` |
 | Validate data | `python scripts/validate_data.py` |
 | Train | `python scripts/train_stage1.py`, then `python scripts/train_stage2.py` |
-| Evaluate | `python scripts/evaluate_models.py` |
+| Evaluate | `python scripts/evaluate_models.py` (baseline only so far; writes `artifacts/evaluation/`) |
 | Simulate | `python scripts/run_simulation.py` |
 | Test | `pytest` |
 | Run app (backend/frontend) | TBD (framework not chosen) |
 | Build | TBD |
 | Lint / format | TBD |
 
-Activate `.venv` first. Generate, validate and test work now; the other scripts do not exist yet. Generate takes `--config`, `--out-dir`, `--seed`; validate takes `--config`, `--data-dir`. Update this table as commands become real.
+Activate `.venv` first. Generate, validate, evaluate and test work now; the other scripts do not exist yet. Generate takes `--config`, `--out-dir`, `--seed`; validate takes `--config`, `--data-dir`. Update this table as commands become real.
 
 ## Layout (spec §7.1; only the data parts exist)
 
 ```
-configs/          data_config.yaml, model_config.yaml, app_config.yaml
+configs/          data_config.yaml, model_config.yaml; app_config.yaml (not built)
 data/             raw/, synthetic/, processed/
 scripts/          CLI entry points (see Commands)
-src/data/         schema, generator, validation; preprocessing (not built)
+src/data/         schema, generator, validation, splitting; preprocessing (not built)
 src/features/     stage1_features, stage2_features
-src/models/       stage1/, stage2/
+src/models/       baseline; stage1/, stage2/ (not built)
 src/evaluation/   metrics, reports
 src/queue/        queue_manager, event_processor, scheduler
 src/notifications/  message_builder, notification_service
@@ -88,13 +88,19 @@ Decided for **synthetic data only** (2026-12-18; confirm with the hospital befor
 
 - Stage 2 target: walk-in = start − prediction time; online = start − later of prediction time and slot.
 - "Patients ahead" includes the ongoing consultation.
+- Split (confirmed 2026-12-22): 70/15/15 by whole working day, earliest days train (`configs/model_config.yaml`). PROJECT_SPEC.md still lists it as unconfirmed.
+- Baseline: remaining time of the ongoing consultation plus, for each patient waiting ahead, the training-period mean consultation time for their specialty and type. It ignores emergencies, breaks and upcoming bookings on purpose.
 - Priority: emergency, then online patients whose slot is due, then walk-ins; more than 15 minutes late queues as a walk-in.
 
 Still open:
 
-- **Modeling:** interval method, split proportions (70/15/15 proposed only), acceptance thresholds, confidence and fallback formulas, cold-start sample threshold, retraining and drift rules.
+- **Modeling:** interval method, acceptance thresholds, confidence and fallback formulas, cold-start sample threshold, retraining and drift rules.
 - **Stack:** backend/frontend, database, hosting, auth and API schemas, notification provider and retries, refresh interval.
 - **Other:** project name; verify `[Verify ...]` citation markers and never invent bibliographic details.
+
+## Baseline results (synthetic data, test partition, minutes)
+
+Overall MAE 28.6 and RMSE 57.2; online MAE 8–10, walk-in MAE 43–55. It underestimates walk-in waits by 40–50 minutes on average, so Stage 2 must beat these numbers.
 
 ## MVP build order
 
@@ -102,8 +108,8 @@ The spec does not mark an MVP cut-off; this is its full build order (§7.5).
 
 1. Finalize workflow, queue rules, timestamp references and target definitions.
 2. Finalize schema and config files.
-3. Generate and validate linked synthetic data.
-4. Implement the queue-based baseline.
+3. Generate and validate linked synthetic data. **Done.**
+4. Implement the queue-based baseline. **Done.**
 5. Train and evaluate Stage 1.
 6. Produce out-of-sample/time-ordered Stage 1 predictions.
 7. Build, train and evaluate Stage 2, including prediction ranges.

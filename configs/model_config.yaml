@@ -1,0 +1,8 @@
+# Evaluation settings. The 70/15/15 split was confirmed 2026-12-22 for the
+# synthetic-data phase; acceptance thresholds are still TBD (spec 4.4).
+split:
+  # Whole working days, in date order: earliest days train, latest days test.
+  # All rows of a visit share its date, so no visit crosses partitions.
+  train: 0.70
+  validation: 0.15
+  test: 0.15
