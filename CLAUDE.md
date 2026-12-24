@@ -6,7 +6,7 @@ OPD patient waiting-time prediction: a two-stage ML system (consultation duratio
 
 **[PROJECT_SPEC.md](PROJECT_SPEC.md) is the source of truth** for methodology, architecture, data schema and research papers. Read the relevant section before implementing. Never silently assume anything marked **TBD**; ask.
 
-**Current state:** synthetic data generation and validation (step 3) the queue-based baseline with a chronological split (step 4) and the Stage 1 consultation-time models (step 5) are built. Everything else below is still proposed.
+**Current state:** synthetic data generation and validation (step 3) the queue-based baseline with a chronological split (step 4) the Stage 1 consultation-time models (step 5) and the Stage 1-derived Stage 2 inputs (step 6) are built. Everything else below is still proposed.
 
 ## Commands
 
@@ -15,7 +15,8 @@ OPD patient waiting-time prediction: a two-stage ML system (consultation duratio
 | Setup (PowerShell) | `uv venv --python 3.12 .venv; uv pip install --python .venv -r requirements.txt; .\.venv\Scripts\Activate.ps1` |
 | Python / package versions | 3.12; pinned in `requirements.txt` |
 | Generate synthetic data | `python scripts/generate_synthetic_data.py` |
-| Validate data | `python scripts/validate_data.py` |
+| Build Stage 2 inputs | `python scripts/build_stage2_data.py` (after `train_stage1.py`; writes `data/processed/waiting_time_stage2.csv`) |
+| Validate data | `python scripts/validate_data.py`; add `--stage2` for the Stage 2 table and `--verify-oof` to re-fit Stage 1 and confirm out-of-fold predictions |
 | Train | `python scripts/train_stage1.py` (about 15 minutes; tunes and compares six models, saves the winner and out-of-fold predictions to `artifacts/`), then `python scripts/train_stage2.py` (not built) |
 | Evaluate | `python scripts/evaluate_models.py` (baseline only so far; writes `artifacts/evaluation/`) |
 | Simulate | `python scripts/run_simulation.py` |
@@ -24,7 +25,7 @@ OPD patient waiting-time prediction: a two-stage ML system (consultation duratio
 | Build | TBD |
 | Lint / format | TBD |
 
-Activate `.venv` first. Generate, validate, evaluate, train Stage 1 and test work now; the other scripts do not exist yet. Generate takes `--config`, `--out-dir`, `--seed`; validate takes `--config`, `--data-dir`. Update this table as commands become real.
+Activate `.venv` first. Generate, validate, evaluate, train Stage 1, build Stage 2 inputs and test work now; the other scripts do not exist yet. Generate takes `--config`, `--out-dir`, `--seed`; validate takes `--config`, `--data-dir`. Update this table as commands become real.
 
 ## Layout (spec §7.1; built parts noted)
 
@@ -33,7 +34,7 @@ configs/          data_config.yaml, model_config.yaml; app_config.yaml (not buil
 data/             raw/, synthetic/, processed/
 scripts/          CLI entry points (see Commands)
 src/data/         schema, generator, validation, splitting; preprocessing (not built)
-src/features/     stage1_features; stage2_features (not built)
+src/features/     stage1_features; stage2_features (Stage 1-derived columns only; Stage 2 model features not built)
 src/models/       baseline; stage1/ (candidates, training); stage2/ (not built)
 src/evaluation/   metrics, reports
 src/queue/        queue_manager, event_processor, scheduler
@@ -42,7 +43,7 @@ src/services/     prediction_service, model_registry
 src/backend/      app, routes/, schemas/
 src/frontend/     TBD
 artifacts/        models/, evaluation/
-tests/            test_data, test_baseline, test_stage1; others not built
+tests/            test_data, test_baseline, test_stage1, test_stage2_inputs; others not built
 docs/             architecture.md, data_dictionary.md
 ```
 
@@ -50,7 +51,7 @@ docs/             architecture.md, data_dictionary.md
 
 - Generate with `python scripts/generate_synthetic_data.py`. Output goes to `data/synthetic/`.
 - Approved simulation defaults live in `configs/data_config.yaml`; columns in `src/data/schema.py`.
-- `predicted_service_time_ahead` and `current_patient_remaining_time` are deliberately empty until step 6. Never fill them from actual durations.
+- `predicted_service_time_ahead` and `current_patient_remaining_time` are deliberately empty in `data/synthetic/` and must stay so. Step 6 fills them in `data/processed/waiting_time_stage2.csv` from Stage 1 predictions only: the first is the sum over `visit_ids_ahead`; the second is `max(prediction - elapsed, 0)`, or 0 with no ongoing patient. Never fill them from actual durations.
 - `booked_ahead_upcoming` (Stage 2 feature): booked slots due in the next 120 minutes that will take priority over the patient; 0 for on-time online patients.
 - `visit_ids_ahead`, `current_patient_visit_id`, `current_patient_elapsed_time` are for filling those two; the IDs are not model features.
 - Five linked CSVs: `patient_visits`, `consultation_records`, `doctor_schedules`, `queue_events`, `waiting_time_training`. Full schema and generation rules: spec §6.
@@ -109,6 +110,10 @@ Selected **linear regression** (with a specialty × patient-type term): validati
 
 Outputs (git-ignored): `artifacts/models/stage1/<model>.joblib` plus a `.json` record, `artifacts/predictions/stage1_predictions.csv` (one row per visit: out-of-fold for training days, train-only model for validation/test), `artifacts/evaluation/stage1_*.csv`.
 
+## Step 6 notes
+
+Training-day Stage 1 predictions are out-of-fold from 5 day blocks, which includes models that saw later days (allowed by the spec); validation and test use the train-only model. Summed predictions over complete queues differ from summed actual durations by MAE 4.2 minutes (bias +0.34). 10.4% of snapshots list a visit that is never seen (no-show or cancelled), and its predicted time is still counted; Stage 2 must cope with that. `scripts/validate_data.py --stage2 --verify-oof` checks all of this.
+
 ## MVP build order
 
 The spec does not mark an MVP cut-off; this is its full build order (§7.5).
@@ -118,7 +123,7 @@ The spec does not mark an MVP cut-off; this is its full build order (§7.5).
 3. Generate and validate linked synthetic data. **Done.**
 4. Implement the queue-based baseline. **Done.**
 5. Train and evaluate Stage 1. **Done.**
-6. Produce out-of-sample/time-ordered Stage 1 predictions. Visit-level predictions exist; still to do: aggregate them into `predicted_service_time_ahead` and `current_patient_remaining_time` for each snapshot.
+6. Produce out-of-sample/time-ordered Stage 1 predictions. **Done.**
 7. Build, train and evaluate Stage 2, including prediction ranges.
 8. Queue manager, schedule logic, event processor.
 9. Prediction service with event-triggered and periodic recalculation.

@@ -46,6 +46,7 @@ class Report:
     def __init__(self):
         self.failures: list[str] = []
         self.passed = 0
+        self.notes: list[str] = []      # diagnostics that never fail the run
 
     def check(self, ok: bool, message: str) -> None:
         if ok:

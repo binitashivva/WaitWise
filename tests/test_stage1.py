@@ -1,21 +1,17 @@
-import copy
 import json
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
 
-from src.data.generator import load_config
 from src.data.splitting import blocked_folds
 from src.features.stage1_features import (CATEGORICAL, FEATURES, NUMERIC,
                                           REQUIRED_VISIT_COLUMNS, build_stage1_features)
 from src.models.baseline import QueueBaseline
 from src.models.stage1.candidates import NAMES, make_model
 from src.models.stage1.training import (expand_grid, fit_reference, out_of_fold,
-                                        predict_reference, run_stage1, select_model)
+                                        predict_reference, select_model)
 
-MODEL_CONFIG = Path(__file__).resolve().parents[1] / "configs" / "model_config.yaml"
 ACCEPTANCE = {"max_abs_bias": 0.1, "simplicity_tolerance_mae": 0.05}
 ORDER = ["linear_regression", "random_forest", "lightgbm", "xgboost", "catboost", "mlp"]
 
@@ -186,15 +182,8 @@ def test_every_candidate_fits_and_predicts_finite_values(name):
 
 # ---- end to end on a small dataset -----------------------------------------------------
 
-def test_pipeline_end_to_end_on_a_month_of_data(data_dir, tmp_path):
-    cfg = load_config(MODEL_CONFIG)
-    cfg = copy.deepcopy(cfg)
-    cfg["stage1"]["cv_folds"] = 3
-    cfg["stage1"]["grids"] = {
-        "linear_regression": {}, "random_forest": {"n_estimators": [20], "min_samples_leaf": [30]},
-        "lightgbm": {"n_estimators": [30]}, "xgboost": {"n_estimators": [30]},
-        "catboost": {"iterations": [30]}, "mlp": {"hidden_layer_sizes": [[8]]}}
-    outcome = run_stage1(data_dir, cfg, tmp_path, log=lambda _: None)
+def test_pipeline_end_to_end_on_a_month_of_data(data_dir, stage1_run):
+    tmp_path, outcome = stage1_run          # artifacts directory, outcome
 
     table = outcome["comparison"]
     assert table["model"].tolist() == ["reference", *ORDER]
