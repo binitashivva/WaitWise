@@ -36,3 +36,28 @@ def metric_table(frame: pd.DataFrame, predictions: dict[str, str]) -> pd.DataFra
                                  "group": label,
                                  **regression_metrics(group[ACTUAL], group[column])})
     return pd.DataFrame(rows)
+
+
+def stage1_metric_table(frame: pd.DataFrame, predictions: dict[str, str]) -> pd.DataFrame:
+    """Stage 1 error in minutes: one row per model, split, subset and group.
+
+    `frame` needs `split`, `specialization`, `patient_type`, `appointment_type`,
+    `actual` and one prediction column per model.
+    """
+    subsets = {
+        "overall": [],
+        "specialization": ["specialization"],
+        "specialization x patient_type": ["specialization", "patient_type"],
+        "appointment_type": ["appointment_type"],
+    }
+    rows = []
+    for model, column in predictions.items():
+        for split, part in frame.groupby("split", sort=False):
+            for subset, keys in subsets.items():
+                groups = part.groupby(keys) if keys else [("all", part)]
+                for name, group in groups:
+                    label = " / ".join(name) if isinstance(name, tuple) else str(name)
+                    rows.append({"model": model, "split": split, "subset": subset,
+                                 "group": label,
+                                 **regression_metrics(group["actual"], group[column])})
+    return pd.DataFrame(rows)

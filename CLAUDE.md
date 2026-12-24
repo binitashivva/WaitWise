@@ -6,7 +6,7 @@ OPD patient waiting-time prediction: a two-stage ML system (consultation duratio
 
 **[PROJECT_SPEC.md](PROJECT_SPEC.md) is the source of truth** for methodology, architecture, data schema and research papers. Read the relevant section before implementing. Never silently assume anything marked **TBD**; ask.
 
-**Current state:** synthetic data generation and validation (step 3) and the queue-based baseline with a chronological split (step 4) are built. Everything else below is still proposed.
+**Current state:** synthetic data generation and validation (step 3) the queue-based baseline with a chronological split (step 4) and the Stage 1 consultation-time models (step 5) are built. Everything else below is still proposed.
 
 ## Commands
 
@@ -16,7 +16,7 @@ OPD patient waiting-time prediction: a two-stage ML system (consultation duratio
 | Python / package versions | 3.12; pinned in `requirements.txt` |
 | Generate synthetic data | `python scripts/generate_synthetic_data.py` |
 | Validate data | `python scripts/validate_data.py` |
-| Train | `python scripts/train_stage1.py`, then `python scripts/train_stage2.py` |
+| Train | `python scripts/train_stage1.py` (about 15 minutes; tunes and compares six models, saves the winner and out-of-fold predictions to `artifacts/`), then `python scripts/train_stage2.py` (not built) |
 | Evaluate | `python scripts/evaluate_models.py` (baseline only so far; writes `artifacts/evaluation/`) |
 | Simulate | `python scripts/run_simulation.py` |
 | Test | `pytest` |
@@ -24,17 +24,17 @@ OPD patient waiting-time prediction: a two-stage ML system (consultation duratio
 | Build | TBD |
 | Lint / format | TBD |
 
-Activate `.venv` first. Generate, validate, evaluate and test work now; the other scripts do not exist yet. Generate takes `--config`, `--out-dir`, `--seed`; validate takes `--config`, `--data-dir`. Update this table as commands become real.
+Activate `.venv` first. Generate, validate, evaluate, train Stage 1 and test work now; the other scripts do not exist yet. Generate takes `--config`, `--out-dir`, `--seed`; validate takes `--config`, `--data-dir`. Update this table as commands become real.
 
-## Layout (spec §7.1; only the data parts exist)
+## Layout (spec §7.1; built parts noted)
 
 ```
 configs/          data_config.yaml, model_config.yaml; app_config.yaml (not built)
 data/             raw/, synthetic/, processed/
 scripts/          CLI entry points (see Commands)
 src/data/         schema, generator, validation, splitting; preprocessing (not built)
-src/features/     stage1_features, stage2_features
-src/models/       baseline; stage1/, stage2/ (not built)
+src/features/     stage1_features; stage2_features (not built)
+src/models/       baseline; stage1/ (candidates, training); stage2/ (not built)
 src/evaluation/   metrics, reports
 src/queue/        queue_manager, event_processor, scheduler
 src/notifications/  message_builder, notification_service
@@ -42,7 +42,7 @@ src/services/     prediction_service, model_registry
 src/backend/      app, routes/, schemas/
 src/frontend/     TBD
 artifacts/        models/, evaluation/
-tests/            test_data, test_stage1, test_stage2, test_queue, test_notifications
+tests/            test_data, test_baseline, test_stage1; others not built
 docs/             architecture.md, data_dictionary.md
 ```
 
@@ -90,6 +90,7 @@ Decided for **synthetic data only** (2026-12-18; confirm with the hospital befor
 - "Patients ahead" includes the ongoing consultation.
 - Split (confirmed 2026-12-22): 70/15/15 by whole working day, earliest days train (`configs/model_config.yaml`).
 - Baseline: remaining time of the ongoing consultation plus, for each patient waiting ahead, the training-period mean consultation time for their specialty and type. It ignores emergencies, breaks and upcoming bookings on purpose.
+- Stage 1 (approved 2026-12-24): squared-error objective; a model is accepted if validation MAE is no worse than the specialty × patient-type means and |bias| ≤ 0.1 minute; the simplest model within 0.05 minute of the best MAE wins; 5 contiguous day blocks for out-of-fold predictions. The MLP is experimental.
 - Priority: emergency, then online patients whose slot is due, then walk-ins; more than 15 minutes late queues as a walk-in.
 
 Still open:
@@ -102,6 +103,12 @@ Still open:
 
 Overall MAE 28.6 and RMSE 57.2; online MAE 8–10, walk-in MAE 43–55. It underestimates walk-in waits by 40–50 minutes on average, so Stage 2 must beat these numbers.
 
+## Stage 1 results (synthetic data, minutes)
+
+Selected **linear regression** (with a specialty × patient-type term): validation MAE 2.871, test MAE 2.871 (RMSE 3.88, bias −0.03). The specialty × type means reference scores 2.938 / 2.954. Random forest, LightGBM, XGBoost, CatBoost and the MLP all land within 0.01 minute of each other (validation MAE 2.867–2.880). This only shows the pipeline works: the simulation's noise floor is about 2.8 minutes, so the model ranking says nothing about real hospital data. Validation bias is −0.06 to −0.07 for every model, close to the 0.1 limit.
+
+Outputs (git-ignored): `artifacts/models/stage1/<model>.joblib` plus a `.json` record, `artifacts/predictions/stage1_predictions.csv` (one row per visit: out-of-fold for training days, train-only model for validation/test), `artifacts/evaluation/stage1_*.csv`.
+
 ## MVP build order
 
 The spec does not mark an MVP cut-off; this is its full build order (§7.5).
@@ -110,8 +117,8 @@ The spec does not mark an MVP cut-off; this is its full build order (§7.5).
 2. Finalize schema and config files.
 3. Generate and validate linked synthetic data. **Done.**
 4. Implement the queue-based baseline. **Done.**
-5. Train and evaluate Stage 1.
-6. Produce out-of-sample/time-ordered Stage 1 predictions.
+5. Train and evaluate Stage 1. **Done.**
+6. Produce out-of-sample/time-ordered Stage 1 predictions. Visit-level predictions exist; still to do: aggregate them into `predicted_service_time_ahead` and `current_patient_remaining_time` for each snapshot.
 7. Build, train and evaluate Stage 2, including prediction ranges.
 8. Queue manager, schedule logic, event processor.
 9. Prediction service with event-triggered and periodic recalculation.

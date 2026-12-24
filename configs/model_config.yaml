@@ -6,3 +6,39 @@ split:
   train: 0.70
   validation: 0.15
   test: 0.15
+
+# Stage 1 (consultation time). Choices approved 2026-12-24.
+stage1:
+  seed: 42
+  cv_folds: 5                 # contiguous blocks of whole training days
+  # All candidates minimise squared error, so predictions estimate the mean and
+  # sum correctly over the patients ahead in Stage 2. MAE stays the headline metric.
+  acceptance:
+    max_abs_bias: 0.1         # minutes, on validation (mean of prediction - actual)
+    simplicity_tolerance_mae: 0.05   # pick the simplest model within this of the best
+  # Simplest first; used to break near-ties.
+  simplicity_order: [linear_regression, random_forest, lightgbm, xgboost, catboost, mlp]
+  experimental: [mlp]
+  # Tuned by out-of-fold MAE on the training days only. Validation is used for
+  # selection, and the test partition is scored after selection is fixed.
+  grids:
+    linear_regression: {}
+    random_forest:
+      n_estimators: [200]
+      min_samples_leaf: [10, 30, 100]
+    lightgbm:
+      n_estimators: [100, 300]
+      num_leaves: [7, 15, 31]
+      learning_rate: [0.05]
+      min_child_samples: [50]
+    xgboost:
+      n_estimators: [150, 400]
+      max_depth: [3, 5]
+      learning_rate: [0.05]
+    catboost:
+      iterations: [300, 600]
+      depth: [4, 6]
+      learning_rate: [0.05]
+    mlp:
+      hidden_layer_sizes: [[32], [64, 32]]
+      alpha: [0.0001, 0.01]
