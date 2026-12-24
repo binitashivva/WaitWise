@@ -6,7 +6,7 @@ OPD patient waiting-time prediction: a two-stage ML system (consultation duratio
 
 **[PROJECT_SPEC.md](PROJECT_SPEC.md) is the source of truth** for methodology, architecture, data schema and research papers. Read the relevant section before implementing. Never silently assume anything marked **TBD**; ask.
 
-**Current state:** synthetic data generation and validation (step 3) the queue-based baseline with a chronological split (step 4) the Stage 1 consultation-time models (step 5) and the Stage 1-derived Stage 2 inputs (step 6) are built. Everything else below is still proposed.
+**Current state:** synthetic data generation and validation (step 3) the queue-based baseline with a chronological split (step 4) the Stage 1 consultation-time models (step 5) the Stage 1-derived Stage 2 inputs (step 6) and the Stage 2 waiting-time models with prediction intervals (step 7) are built. Everything else below is still proposed.
 
 ## Commands
 
@@ -17,15 +17,15 @@ OPD patient waiting-time prediction: a two-stage ML system (consultation duratio
 | Generate synthetic data | `python scripts/generate_synthetic_data.py` |
 | Build Stage 2 inputs | `python scripts/build_stage2_data.py` (after `train_stage1.py`; writes `data/processed/waiting_time_stage2.csv`) |
 | Validate data | `python scripts/validate_data.py`; add `--stage2` for the Stage 2 table and `--verify-oof` to re-fit Stage 1 and confirm out-of-fold predictions |
-| Train | `python scripts/train_stage1.py` (about 15 minutes; tunes and compares six models, saves the winner and out-of-fold predictions to `artifacts/`), then `python scripts/train_stage2.py` (not built) |
-| Evaluate | `python scripts/evaluate_models.py` (baseline only so far; writes `artifacts/evaluation/`) |
+| Train | `python scripts/train_stage1.py` (about 15 minutes; tunes and compares six models, saves the winner and out-of-fold predictions to `artifacts/`), then `python scripts/build_stage2_data.py`, then `python scripts/train_stage2.py` (about 18 minutes; compares six models, runs ablations, calibrates intervals, saves to `artifacts/`) |
+| Evaluate | `python scripts/evaluate_models.py` (baseline, plus baseline vs Stage 2 once `train_stage2.py` has run; writes `artifacts/evaluation/`) |
 | Simulate | `python scripts/run_simulation.py` |
 | Test | `pytest` |
 | Run app (backend/frontend) | TBD (framework not chosen) |
 | Build | TBD |
 | Lint / format | TBD |
 
-Activate `.venv` first. Generate, validate, evaluate, train Stage 1, build Stage 2 inputs and test work now; the other scripts do not exist yet. Generate takes `--config`, `--out-dir`, `--seed`; validate takes `--config`, `--data-dir`. Update this table as commands become real.
+Activate `.venv` first. Generate, validate, evaluate, train Stage 1 and 2, build Stage 2 inputs and test work now; the other scripts do not exist yet. Generate takes `--config`, `--out-dir`, `--seed`; validate takes `--config`, `--data-dir`. Update this table as commands become real.
 
 ## Layout (spec §7.1; built parts noted)
 
@@ -34,8 +34,8 @@ configs/          data_config.yaml, model_config.yaml; app_config.yaml (not buil
 data/             raw/, synthetic/, processed/
 scripts/          CLI entry points (see Commands)
 src/data/         schema, generator, validation, splitting; preprocessing (not built)
-src/features/     stage1_features; stage2_features (Stage 1-derived columns only; Stage 2 model features not built)
-src/models/       baseline; stage1/ (candidates, training); stage2/ (not built)
+src/features/     stage1_features; stage2_features (Stage 1-derived columns and Stage 2 model features)
+src/models/       baseline; stage1/ (candidates shared by both stages, training); stage2/ (training, intervals)
 src/evaluation/   metrics, reports
 src/queue/        queue_manager, event_processor, scheduler
 src/notifications/  message_builder, notification_service
@@ -43,7 +43,7 @@ src/services/     prediction_service, model_registry
 src/backend/      app, routes/, schemas/
 src/frontend/     TBD
 artifacts/        models/, evaluation/
-tests/            test_data, test_baseline, test_stage1, test_stage2_inputs; others not built
+tests/            test_data, test_baseline, test_stage1, test_stage2_inputs, test_stage2; others not built
 docs/             architecture.md, data_dictionary.md
 ```
 
@@ -92,6 +92,7 @@ Decided for **synthetic data only** (2026-12-18; confirm with the hospital befor
 - Split (confirmed 2026-12-22): 70/15/15 by whole working day, earliest days train (`configs/model_config.yaml`).
 - Baseline: remaining time of the ongoing consultation plus, for each patient waiting ahead, the training-period mean consultation time for their specialty and type. It ignores emergencies, breaks and upcoming bookings on purpose.
 - Stage 1 (approved 2026-12-24): squared-error objective; a model is accepted if validation MAE is no worse than the specialty × patient-type means and |bias| ≤ 0.1 minute; the simplest model within 0.05 minute of the best MAE wins; 5 contiguous day blocks for out-of-fold predictions. The MLP is experimental.
+- Stage 2 (approved 2026-12-26): squared-error point models, predictions clipped at 0. Accepted if validation MAE is at least 20% better than the baseline, no specialty × appointment-type group is worse, and |bias| ≤ 2 minutes; simplest within 0.25 minute of the best wins. Intervals: 80% (10th–90th percentile) LightGBM quantile regression with CQR offsets per appointment type, calibrated on validation; test coverage must be within ±3 points overall and ±5 per appointment type. Displayed range: lower rounded down and upper up to 5 minutes, at least 10 minutes wide, lower ≥ 0, always containing the point estimate.
 - Priority: emergency, then online patients whose slot is due, then walk-ins; more than 15 minutes late queues as a walk-in.
 
 Still open:
@@ -110,6 +111,14 @@ Selected **linear regression** (with a specialty × patient-type term): validati
 
 Outputs (git-ignored): `artifacts/models/stage1/<model>.joblib` plus a `.json` record, `artifacts/predictions/stage1_predictions.csv` (one row per visit: out-of-fold for training days, train-only model for validation/test), `artifacts/evaluation/stage1_*.csv`.
 
+## Stage 2 results (synthetic data, minutes)
+
+Selected **random forest**: validation MAE 15.00, test MAE 14.22 (RMSE 27.1, bias −0.77), against the baseline's 30.05 / 28.57. LightGBM, XGBoost and CatBoost are 0.1–0.3 minute better on test; random forest wins only because the rule picks the simplest model within 0.25 minute of the best validation MAE (it was inside by 0.009). Linear regression fails the gates (3 groups worse than the baseline). Walk-in MAE is 20–25 (baseline 43–55); online MAE is 5–7. Calibrated 80% intervals cover 81.2% of test snapshots (online 81.0%, walk-in 81.4%), median width 13 minutes online and 54 walk-in; displayed windows cover 88.9% because of the 5-minute rounding and 10-minute minimum.
+
+Ablations (LightGBM, validation MAE change): removing `booked_ahead_upcoming` +1.65, Stage 1-derived columns +0.78, time/day/doctor +0.42, emergency/break/availability +0.38 — all kept. Doctor recent stats −0.03: flagged as removable, not dropped. Queue counts only: +8.2.
+
+Outputs (git-ignored): `artifacts/models/stage2/` (model, `intervals.joblib`, JSON record), `artifacts/predictions/stage2_predictions.csv` (validation and test only, with point, calibrated and displayed ranges), `artifacts/evaluation/stage2_*.csv`.
+
 ## Step 6 notes
 
 Training-day Stage 1 predictions are out-of-fold from 5 day blocks, which includes models that saw later days (allowed by the spec); validation and test use the train-only model. Summed predictions over complete queues differ from summed actual durations by MAE 4.2 minutes (bias +0.34). 10.4% of snapshots list a visit that is never seen (no-show or cancelled), and its predicted time is still counted; Stage 2 must cope with that. `scripts/validate_data.py --stage2 --verify-oof` checks all of this.
@@ -124,7 +133,7 @@ The spec does not mark an MVP cut-off; this is its full build order (§7.5).
 4. Implement the queue-based baseline. **Done.**
 5. Train and evaluate Stage 1. **Done.**
 6. Produce out-of-sample/time-ordered Stage 1 predictions. **Done.**
-7. Build, train and evaluate Stage 2, including prediction ranges.
+7. Build, train and evaluate Stage 2, including prediction ranges. **Done.**
 8. Queue manager, schedule logic, event processor.
 9. Prediction service with event-triggered and periodic recalculation.
 10. Staff roles, dashboard/API, patient display.

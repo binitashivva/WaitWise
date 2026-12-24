@@ -42,3 +42,53 @@ stage1:
     mlp:
       hidden_layer_sizes: [[32], [64, 32]]
       alpha: [0.0001, 0.01]
+
+# Stage 2 (waiting time). Choices approved 2026-12-26.
+stage2:
+  seed: 42
+  cv_folds: 5
+  n_jobs: 8
+  acceptance:                       # validation unless stated
+    min_mae_improvement: 0.20       # vs the step 4 queue baseline, overall
+    max_abs_bias: 2.0               # minutes, overall (mean of prediction - actual)
+    simplicity_tolerance_mae: 0.25  # pick the simplest model within this of the best MAE
+    # no specialty x appointment-type group may be worse than the baseline (not configurable)
+  simplicity_order: [linear_regression, random_forest, lightgbm, xgboost, catboost, mlp]
+  experimental: [mlp]
+  grids:
+    linear_regression: {}
+    random_forest:
+      n_estimators: [150]
+      min_samples_leaf: [20, 60]
+      max_features: [0.5]
+    lightgbm:
+      n_estimators: [300, 600]
+      num_leaves: [31, 63]
+      learning_rate: [0.05]
+      min_child_samples: [50]
+    xgboost:
+      n_estimators: [300, 600]
+      max_depth: [5, 7]
+      learning_rate: [0.05]
+    catboost:
+      iterations: [500]
+      depth: [6, 8]
+      learning_rate: [0.08]
+    mlp:
+      hidden_layer_sizes: [[32], [64, 32]]
+      alpha: [0.001]
+  intervals:
+    nominal_coverage: 0.80          # 10th to 90th percentile
+    calibration_split: validation   # conformal offsets per appointment type
+    quantile_model:                 # LightGBM quantile regression, fixed settings
+      n_estimators: 300
+      num_leaves: 31
+      learning_rate: 0.05
+      min_child_samples: 50
+    coverage_tolerance_overall: 0.03    # test, on the calibrated interval
+    coverage_tolerance_per_type: 0.05
+  display:
+    step_minutes: 5
+    min_width_minutes: 10
+  ablation:
+    keep_threshold_mae: 0.25        # a group is kept if removing it worsens validation MAE by more

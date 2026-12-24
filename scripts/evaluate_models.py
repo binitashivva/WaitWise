@@ -1,6 +1,6 @@
 """Evaluate the queue-based baseline: python scripts/evaluate_models.py
 
-Only the baseline exists so far; Stage 1/2 models will be added here.
+Also prints the baseline against the Stage 2 models when train_stage2.py has been run.
 """
 
 import argparse
@@ -63,6 +63,13 @@ def main() -> None:
             print(f"-- {subset}")
             print(part[columns].round(2).to_string(index=False))
     print(f"\nSaved to {out}")
+
+    stage2 = out / "stage2_comparison.csv"
+    if stage2.exists():
+        compare = pd.read_csv(stage2)[["model", "val_mae", "val_rmse", "val_bias", "test_mae",
+                                       "test_rmse", "test_bias", "passes_acceptance", "selected"]]
+        print("\n=== Baseline vs Stage 2 models (minutes; from train_stage2.py) ===")
+        print(compare.round(2).to_string(index=False))
 
 
 if __name__ == "__main__":

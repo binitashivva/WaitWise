@@ -29,15 +29,16 @@ def expand_grid(grid: dict) -> list[dict]:
 
 
 def out_of_fold(make: Callable, X_fit: pd.DataFrame, y_fit: np.ndarray, folds_fit: np.ndarray,
-                X_pred: pd.DataFrame, folds_pred: np.ndarray) -> np.ndarray:
+                X_pred: pd.DataFrame, folds_pred: np.ndarray,
+                features: list[str] = FEATURES) -> np.ndarray:
     """Predict each fold's rows with a model fitted only on the other folds."""
     result = np.full(len(X_pred), np.nan)
     for fold in np.unique(folds_fit):
         model = make()
         keep = folds_fit != fold
-        model.fit(X_fit.loc[keep, FEATURES], y_fit[keep])
+        model.fit(X_fit.loc[keep, features], y_fit[keep])
         rows = folds_pred == fold
-        result[rows] = model.predict(X_pred.loc[rows, FEATURES])
+        result[rows] = model.predict(X_pred.loc[rows, features])
     if np.isnan(result).any():
         raise ValueError("some rows belong to no fold")
     return result
