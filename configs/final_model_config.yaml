@@ -1,0 +1,56 @@
+# Settings for the two "final" training scripts (train_final_stage1.py, train_final_stage2.py).
+#
+# Only the models selected in the approved runs are trained, with the settings below. Each
+# value says where it came from, so nothing here is a guess:
+#   [S1 record] artifacts/models/stage1/linear_regression.json
+#   [S2 record] artifacts/models/stage2/random_forest.json
+#   [model_config] configs/model_config.yaml (used by the approved runs; unchanged since).
+#       These values are NOT stored in the JSON records. The interval offsets and test coverage
+#       the final run reproduces are the evidence that they are right.
+#
+# Models are trained on the training days only (never refit on validation or test).
+
+split:                              # [S2 record] stage1_provenance.split
+  train: 0.70                       # whole working days, earliest days train
+  validation: 0.15
+  test: 0.15
+
+stage1:                             # consultation time
+  seed: 42                          # [S1 record]
+  cv_folds: 5                       # [S2 record] stage1_provenance.cv_folds (day blocks for out-of-fold predictions)
+  acceptance:                       # [model_config] stage1.acceptance; the selected model must still pass
+    max_abs_bias: 0.1
+    simplicity_tolerance_mae: 0.05
+  simplicity_order: [linear_regression]
+  experimental: []
+  grids:
+    linear_regression: {}           # [S1 record] hyperparameters: {}
+
+stage2:                             # waiting time
+  seed: 42                          # [S2 record]
+  cv_folds: 5                       # [S2 record] stage1_provenance.cv_folds
+  n_jobs: 8                         # [model_config] stage2.n_jobs (speed only)
+  acceptance:                       # [S2 record] acceptance
+    min_mae_improvement: 0.20
+    max_abs_bias: 2.0
+    simplicity_tolerance_mae: 0.25
+  simplicity_order: [random_forest]
+  experimental: []
+  grids:
+    random_forest:                  # [S2 record] hyperparameters
+      n_estimators: [150]
+      min_samples_leaf: [20]
+      max_features: [0.5]
+  intervals:
+    nominal_coverage: 0.80          # [S2 record] intervals.nominal_coverage (10th to 90th percentile)
+    calibration_split: validation   # [S2 record] intervals.method
+    quantile_model:                 # [model_config] stage2.intervals.quantile_model (LightGBM)
+      n_estimators: 300
+      num_leaves: 31
+      learning_rate: 0.05
+      min_child_samples: 50
+    coverage_tolerance_overall: 0.03    # [model_config] test coverage gate, overall
+    coverage_tolerance_per_type: 0.05   # [model_config] test coverage gate, per appointment type
+  display:                          # [S2 record] intervals.display_rule
+    step_minutes: 5
+    min_width_minutes: 10

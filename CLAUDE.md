@@ -18,6 +18,7 @@ OPD patient waiting-time prediction: a two-stage ML system (consultation duratio
 | Build Stage 2 inputs | `python scripts/build_stage2_data.py` (after `train_stage1.py`; writes `data/processed/waiting_time_stage2.csv`) |
 | Validate data | `python scripts/validate_data.py`; add `--stage2` for the Stage 2 table and `--verify-oof` to re-fit Stage 1 and confirm out-of-fold predictions |
 | Train | `python scripts/train_stage1.py` (about 15 minutes; tunes and compares six models, saves the winner and out-of-fold predictions to `artifacts/`), then `python scripts/build_stage2_data.py`, then `python scripts/train_stage2.py` (about 18 minutes; compares six models, runs ablations, calibrates intervals, saves to `artifacts/`) |
+| Final training | `python scripts/train_final_stage1.py`, then `python scripts/train_final_stage2.py` (seconds, then a few minutes; trains only the selected models on training days with the settings in `configs/final_model_config.yaml`; writes `artifacts/final/`; Stage 2 saves nothing and exits with an error if the acceptance or coverage gates fail) |
 | Evaluate | `python scripts/evaluate_models.py` (baseline, plus baseline vs Stage 2 once `train_stage2.py` has run; writes `artifacts/evaluation/`) |
 | Simulate | `python scripts/run_simulation.py` |
 | Test | `pytest` |
@@ -30,12 +31,12 @@ Activate `.venv` first. Generate, validate, evaluate, train Stage 1 and 2, build
 ## Layout (spec §7.1; built parts noted)
 
 ```
-configs/          data_config.yaml, model_config.yaml; app_config.yaml (not built)
+configs/          data_config.yaml, model_config.yaml, final_model_config.yaml (pins the selected settings, with the source of each); app_config.yaml (not built)
 data/             raw/, synthetic/, processed/
 scripts/          CLI entry points (see Commands)
 src/data/         schema, generator, validation, splitting; preprocessing (not built)
 src/features/     stage1_features; stage2_features (Stage 1-derived columns and Stage 2 model features)
-src/models/       baseline; stage1/ (candidates shared by both stages, training); stage2/ (training, intervals)
+src/models/       baseline; stage1/ (candidates shared by both stages, training); stage2/ (training, intervals); final_training.py (logic of the final scripts)
 src/evaluation/   metrics, reports
 src/queue/        queue_manager, event_processor, scheduler
 src/notifications/  message_builder, notification_service
@@ -118,6 +119,18 @@ Selected **random forest**: validation MAE 15.00, test MAE 14.22 (RMSE 27.1, bia
 Ablations (LightGBM, validation MAE change): removing `booked_ahead_upcoming` +1.65, Stage 1-derived columns +0.78, time/day/doctor +0.42, emergency/break/availability +0.38 — all kept. Doctor recent stats −0.03: flagged as removable, not dropped. Queue counts only: +8.2.
 
 Outputs (git-ignored): `artifacts/models/stage2/` (model, `intervals.joblib`, JSON record), `artifacts/predictions/stage2_predictions.csv` (validation and test only, with point, calibrated and displayed ranges), `artifacts/evaluation/stage2_*.csv`.
+
+Final scripts (`train_final_stage1.py`, `train_final_stage2.py`) reproduced the approved runs exactly (same seeds and library versions). They are what a backend should load: `artifacts/final/models/stage1/linear_regression.joblib`, `artifacts/final/models/stage2/random_forest.joblib` and `intervals.joblib`. Prediction steps for a backend:
+
+1. Stage 1: `build_stage1_features` on the visits, then predict consultation durations with the linear regression.
+2. Fill the two Stage 1-derived snapshot columns from those predictions (never from actual durations): `predicted_service_time_ahead` and `current_patient_remaining_time` (as in `attach_stage1_predictions`).
+3. `build_model_features` on the snapshots, which includes those Stage 1-derived columns.
+4. Predict with the random forest and clip the point prediction at 0.
+5. Predict the lower and upper quantiles with the LightGBM models in `intervals.joblib`, then `order_bounds`.
+6. `apply_calibration` with the saved offsets (grouped by appointment type; `__all__` is the fallback).
+7. `display_window` with the configured step (5) and minimum width (10) to get the range shown.
+
+Use the library versions pinned in `requirements.txt`; the exact reproduction depends on them.
 
 ## Step 6 notes
 
