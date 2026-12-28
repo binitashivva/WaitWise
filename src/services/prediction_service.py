@@ -20,7 +20,7 @@ from src.features.stage2_features import (DERIVED, MODEL_FEATURES, MODEL_INPUT_C
                                           build_model_features)
 from src.models.stage2.intervals import apply_calibration, display_window, order_bounds
 from src.models.stage2.training import clipped
-from src.queue.queue_manager import QueueManager
+from src.queue.queue_manager import EMERGENCY, QueueManager
 from src.services.model_registry import ModelRegistry
 
 log = logging.getLogger(__name__)
@@ -68,26 +68,48 @@ class PredictionService:
     def predict_for_doctor(self, manager: QueueManager, now: datetime) -> list[dict]:
         """One row per waiting patient and per online patient not yet arrived.
 
-        Works on a copy, so predicting never changes the queue or moves its clock."""
+        Works on a copy, so predicting never changes the queue or moves its clock. Before the
+        shift, the queue is estimated as of the shift start."""
         queue = copy.deepcopy(manager)
         queue.advance_to(now)
-        waiting = queue.waiting_visits(now)
-        rows = self._estimate(queue, waiting, now) if waiting else []
+        as_of = max(now, queue.schedule.shift_start)
+        queue.advance_to(as_of)
+        waiting = queue.waiting_visits(as_of)
+        rows = self._estimate(queue, waiting, now, as_of) if waiting else []
         for visit in queue.visits.values():
             expected = (visit.online and visit.start is None and not visit.cancelled
                         and not visit.no_show_confirmed
-                        and (visit.arrival is None or visit.arrival > now))
+                        and (visit.arrival is None or visit.arrival > as_of))
             if expected:
                 rows.append({**self._row(queue, visit.visit_id, now, "not_arrived"),
                              "booked_time": visit.slot})
         return rows
 
-    def _estimate(self, queue: QueueManager, waiting: list[str], now: datetime) -> list[dict]:
-        snapshots = self._snapshot_frame(queue, waiting, now)
+    @staticmethod
+    def _states(queue: QueueManager, waiting: list[str],
+                as_of: datetime) -> list[tuple[QueueManager, str]]:
+        """The queue state each waiting patient is estimated from.
+
+        The models saw almost no idle doctor with patients waiting. So if a call is due, the
+        patient being called is estimated from the current state and everyone else from the
+        state after the call."""
+        after = copy.deepcopy(queue)
+        called = after.dispatch_next(as_of)
+        if called is None:
+            return [(queue, visit_id) for visit_id in waiting]
+        first = [] if called == EMERGENCY else [(queue, called)]
+        return first + [(after, visit_id) for visit_id in after.waiting_visits(as_of)]
+
+    def _estimate(self, queue: QueueManager, waiting: list[str], now: datetime,
+                  as_of: datetime) -> list[dict]:
+        states = self._states(queue, waiting, as_of)
+        waiting = [visit_id for _, visit_id in states]
+        snapshots = self._snapshot_frame(states, as_of)
         if queue.doctor_id not in self.registry.known_doctor_ids:
             log.warning("doctor %s is not in the training data; using the queue baseline",
                         queue.doctor_id)
-            return self._rule_based(queue, snapshots, now, "doctor not in the training data")
+            return self._rule_based(queue, snapshots, now, as_of,
+                                    "doctor not in the training data")
         try:
             predictions = self.stage1_predictions(self._visit_frame(queue))
             scores = self.score_snapshots(attach_stage1_predictions(snapshots, predictions))
@@ -95,19 +117,19 @@ class PredictionService:
             log.exception("model prediction failed for doctor %s at %s; using the queue baseline",
                           queue.doctor_id, now)
             reason = f"model prediction failed: {type(exc).__name__}: {exc}"
-            return self._rule_based(queue, snapshots, now, reason[:_REASON_LENGTH])
+            return self._rule_based(queue, snapshots, now, as_of, reason[:_REASON_LENGTH])
 
         rows = []
         for visit_id, values in zip(waiting, scores.to_dict("records")):
             row = self._row(queue, visit_id, now, "waiting")
-            self._set_estimate(row, "model", values)
+            self._set_estimate(row, "model", values, as_of)
             row["models"] = copy.deepcopy(self.registry.model_versions)
             row["libraries"] = dict(self.registry.libraries)
             rows.append(row)
         return rows
 
     def _rule_based(self, queue: QueueManager, snapshots: pd.DataFrame, now: datetime,
-                    reason: str) -> list[dict]:
+                    as_of: datetime, reason: str) -> list[dict]:
         visits = pd.DataFrame({
             "visit_id": pd.Series(list(queue.visits), dtype="str"),
             "patient_type": pd.Series([v.patient_type for v in queue.visits.values()], dtype="str")})
@@ -121,7 +143,8 @@ class PredictionService:
             row = self._row(queue, visit_id, now, "waiting")
             if np.isfinite(point):
                 self._set_estimate(row, "rule_based", {"point_minutes": point,
-                                                       "display_lower": low, "display_upper": high})
+                                                       "display_lower": low, "display_upper": high},
+                                   as_of)
                 row["reason"] = reason
             else:
                 row["method"] = "unavailable"
@@ -132,8 +155,8 @@ class PredictionService:
     # ----- helpers -------------------------------------------------------------------------
 
     @staticmethod
-    def _snapshot_frame(queue: QueueManager, waiting: list[str], now: datetime) -> pd.DataFrame:
-        snapshots = [queue.snapshot(visit_id, now) for visit_id in waiting]
+    def _snapshot_frame(states: list[tuple[QueueManager, str]], as_of: datetime) -> pd.DataFrame:
+        snapshots = [queue.snapshot(visit_id, as_of) for queue, visit_id in states]
         for snapshot in snapshots:
             snapshot["visit_ids_ahead"] = ";".join(snapshot["visit_ids_ahead"]) or None
         frame = pd.DataFrame(snapshots)
@@ -173,10 +196,11 @@ class PredictionService:
                 "estimated_start_to": None, "models": None, "libraries": None}
 
     @staticmethod
-    def _set_estimate(row: dict, method: str, values: dict) -> None:
-        """The wait counts from now, or from the slot if that is later (online only)."""
-        now, slot = row["prediction_time"], row["booked_time"]
-        reference = max(now, slot) if slot is not None else now
+    def _set_estimate(row: dict, method: str, values: dict, as_of: datetime) -> None:
+        """The wait counts from now (the shift start, if that is later), or from the slot if
+        that is later still (online only)."""
+        slot = row["booked_time"]
+        reference = max(as_of, slot) if slot is not None else as_of
         row.update({name: float(value) for name, value in values.items()})
         row.update(method=method, reference_time=reference,
                    estimated_start_from=reference + timedelta(minutes=row["display_lower"]),

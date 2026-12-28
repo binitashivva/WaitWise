@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import logging
 import time
 
@@ -10,6 +11,7 @@ import pandas as pd
 import pytest
 
 from src.features.stage2_features import attach_stage1_predictions
+from src.queue.queue_manager import EMERGENCY
 from src.services.model_registry import ModelRegistry
 from src.services.prediction_service import PredictionService
 from tests.service_support import ARTIFACTS, DATA, busy_queue, make_queue, needs_models, t
@@ -203,6 +205,132 @@ def test_predicting_does_not_change_the_queue(service, now):
     assert state(queue, now) == before
 
 
+# ----- idle gap: the doctor is free and the next call has not been made yet ---------------------
+
+def gap_queue(doctor_id="D-CAR-01", start=t(9, 1), before_finish=None, end=t(9, 13)):
+    """W1 is seen from `start` to `end`; W2-W5 wait; O1 (slot 11:00) has not arrived."""
+    queue = make_queue(doctor_id=doctor_id)
+    queue.book_online("O1", "New", slot=t(11), sequence=100, now=t(8))
+    for number in range(1, 6):
+        queue.register_walk_in(f"W{number}", "Follow-up", sequence=number, now=t(9))
+    queue.start_consultation("W1", now=start)
+    if before_finish:
+        before_finish(queue)
+    queue.finish_consultation(now=end)
+    return queue
+
+
+def normal_call(doctor_id):
+    return gap_queue(doctor_id), t(9, 13), "W2"
+
+
+def pending_emergency(doctor_id):
+    queue = gap_queue(doctor_id, before_finish=lambda q: q.report_emergency(t(9, 5)))
+    return queue, t(9, 13), EMERGENCY
+
+
+def after_a_break(doctor_id):
+    return gap_queue(doctor_id, start=t(12, 50), end=t(13, 5)), t(14), "W2"
+
+
+def doctor_back_from_away(doctor_id):
+    queue = gap_queue(doctor_id, before_finish=lambda q: q.report_unavailable(t(9, 5)))
+    queue.report_available(t(9, 20))
+    return queue, t(9, 20), "W2"
+
+
+def early_online_patient(doctor_id):
+    queue = gap_queue(doctor_id)
+    queue.mark_arrived("O1", now=t(9, 13))
+    return queue, t(9, 13), "W2"
+
+
+def assert_same_estimate(row, other):
+    assert row["method"] == other["method"]
+    assert row["reference_time"] == other["reference_time"]
+    for name in ["point_minutes", "display_lower", "display_upper"]:
+        assert row[name] == pytest.approx(other[name], abs=1e-6), (row["visit_id"], name)
+    if row["method"] == "model":
+        for name in ["interval_lower", "interval_upper"]:
+            assert row[name] == pytest.approx(other[name], abs=1e-6), (row["visit_id"], name)
+
+
+@pytest.mark.parametrize("doctor_id", ["D-CAR-01", "D-NEW-99"])     # model and rule-based
+@pytest.mark.parametrize("scenario", [normal_call, pending_emergency, after_a_break,
+                                      doctor_back_from_away, early_online_patient])
+def test_idle_gap_estimates_equal_those_after_the_real_call(service, scenario, doctor_id):
+    queue, now, expected_call = scenario(doctor_id)
+    before = state(queue, now)
+    gap = service.predict_for_doctor(queue, now)
+    assert state(queue, now) == before                        # the real queue is untouched
+    waiting = queue.waiting_visits(now)
+    assert sorted(r["visit_id"] for r in gap if r["status"] == "waiting") == sorted(waiting)
+
+    real = copy.deepcopy(queue)
+    assert real.dispatch_next(now) == expected_call
+    after = by_id(service.predict_for_doctor(real, now))
+    gap = by_id(gap)
+    for visit_id in after:
+        if after[visit_id]["status"] == "waiting":
+            assert_same_estimate(gap[visit_id], after[visit_id])
+
+
+def test_next_patient_is_estimated_before_being_called(service):
+    queue, now, called = normal_call("D-CAR-01")
+    row = by_id(service.predict_for_doctor(queue, now))[called]
+    snapshot = queue.snapshot(called, now)
+    assert snapshot["current_patient_visit_id"] is None and snapshot["patients_ahead"] == 0
+    assert row["status"] == "waiting" and row["method"] == "model"
+
+
+@pytest.mark.parametrize("during", ["break", "away", "early online only"])
+def test_nobody_is_treated_as_called_when_the_doctor_cannot_call(service, monkeypatch, during):
+    if during == "break":
+        queue, now = gap_queue(start=t(12, 50), end=t(13, 5)), t(13, 10)
+    elif during == "away":
+        queue, now = gap_queue(before_finish=lambda q: q.report_unavailable(t(9, 5))), t(9, 15)
+    else:
+        queue, now = make_queue(), t(9, 30)
+        queue.book_online("O1", "New", slot=t(11), sequence=1, now=t(8))
+        queue.mark_arrived("O1", now=t(9))
+    seen = []
+    original = service.score_snapshots
+    monkeypatch.setattr(service, "score_snapshots",
+                        lambda frame: seen.append(frame) or original(frame))
+    service.predict_for_doctor(queue, now)
+    assert len(seen[0]) == len(queue.waiting_visits(now))
+    assert seen[0]["current_patient_visit_id"].isna().all()
+
+
+# ----- before the shift -----------------------------------------------------------------------
+
+def early_morning_queue(doctor_id):
+    queue = make_queue(doctor_id=doctor_id)                      # shift starts at 9:00
+    queue.book_online("DUE", "New", slot=t(9), sequence=1, now=t(7))
+    queue.book_online("LATER", "New", slot=t(11), sequence=2, now=t(7))
+    queue.register_walk_in("W1", "New", sequence=3, now=t(8))
+    queue.register_walk_in("W2", "Follow-up", sequence=4, now=t(8, 30))
+    queue.mark_arrived("DUE", now=t(8, 40))
+    queue.mark_arrived("LATER", now=t(8, 40))
+    return queue
+
+
+@pytest.mark.parametrize("doctor_id,method", [("D-CAR-01", "model"), ("D-NEW-99", "rule_based")])
+def test_before_the_shift_the_queue_is_estimated_as_of_shift_start(service, doctor_id, method):
+    queue = early_morning_queue(doctor_id)
+    before = state(queue, t(8, 45))
+    early = by_id(service.predict_for_doctor(queue, t(8, 45)))
+    assert state(queue, t(8, 45)) == before
+    at_start = by_id(service.predict_for_doctor(queue, t(9)))
+    assert set(early) == {"DUE", "LATER", "W1", "W2"}
+    for visit_id, row in early.items():
+        assert row["method"] == method
+        assert row["prediction_time"] == t(8, 45)
+        assert row["reference_time"] == (t(11) if visit_id == "LATER" else t(9))
+        assert row["estimated_start_from"] >= t(9)
+        assert_same_estimate(row, at_start[visit_id])
+
+
 # ----- timing (model loading excluded) ---------------------------------------------------------
 
 def test_a_full_queue_updates_within_a_second(service):
@@ -214,4 +342,18 @@ def test_a_full_queue_updates_within_a_second(service):
         durations.append(time.perf_counter() - start)
     assert_model([row for row in rows if row["status"] == "waiting"])
     print(f"\n59 waiting: median {np.median(durations):.3f} s, slowest {max(durations):.3f} s")
+    assert max(durations) < 1.0
+
+
+def test_a_full_queue_in_the_idle_gap_updates_within_a_second(service):
+    queue = busy_queue(walk_ins=60)
+    queue.finish_consultation(now=t(9, 10))
+    durations = []
+    for _ in range(20):
+        start = time.perf_counter()
+        rows = service.predict_for_doctor(queue, t(9, 10))
+        durations.append(time.perf_counter() - start)
+    assert_model([row for row in rows if row["status"] == "waiting"])
+    print(f"\n59 waiting, idle gap: median {np.median(durations):.3f} s, "
+          f"slowest {max(durations):.3f} s")
     assert max(durations) < 1.0

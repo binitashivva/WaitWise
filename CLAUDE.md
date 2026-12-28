@@ -147,9 +147,11 @@ The queue manager (`src/queue/`) produces a waiting-time snapshot for any waitin
 
 `PredictionService.predict_for_doctor(manager, now)` estimates one doctor's queue in a batch. Results name each model's created date and file hash prefix. Event-triggered and periodic recalculation is still to be built with the backend.
 
+- **Idle gap (synthetic data only):** the generator calls the next patient instantly, so the models have almost no training rows with an idle doctor and patients waiting. If `dispatch_next` would start someone, the service (on the copy) estimates that patient from the current state, calls `dispatch_next`, and estimates everyone else from the state after it; with a pending emergency, everyone is estimated after it starts.
+- **Before the shift (synthetic data only):** the queue is estimated as of the shift start, and the wait counts from the later of the shift start and the slot, for model and rule-based estimates. `prediction_time` stays the real time, and no estimated start is before the shift.
 - **Predicting is read-only:** it works on a copy of the queue. The backend must call `advance_to` regularly, or due no-show flags will not reach the real queue until its next event.
 - **Known gap, fix before deployment:** the training records do not hash the `.joblib` files (only the Stage 1 JSON record is hashed). A model file from another run with the same library versions would load, except an `intervals.joblib` with different offsets.
-- Checked (synthetic data): all 47,181 validation and test rows of `stage2_predictions.csv` reproduced within 1e-6; 33 replayed doctor-days gave 6,939 estimates, all from the models; a queue of 59 waiting patients updates in about 0.12 s.
+- Checked (synthetic data): all 47,181 validation and test rows of `stage2_predictions.csv` reproduced within 1e-6; 33 replayed doctor-days gave 6,939 estimates, all from the models; a queue of 59 waiting patients updates in under 0.15 s, including in the idle gap. Before the idle-gap fix, 41% of point estimates on 33 replayed doctor-days moved by more than 10 minutes at the next call; after it, none did.
 
 ## MVP build order
 
