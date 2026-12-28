@@ -27,6 +27,7 @@ replayed deterministically, and raises QueueError for a transition that cannot h
 
 from __future__ import annotations
 
+import functools
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
@@ -42,6 +43,41 @@ class QueueError(Exception):
 
 def minutes(delta: timedelta) -> float:
     return round(delta.total_seconds() / 60, 4)
+
+
+def _atomic(method):
+    """A rejected event must leave the whole state unchanged: clock, flags, timers and the
+    event log. Every public method that can mutate state is wrapped in this: on any exception
+    it restores exactly the state captured on entry, then re-raises. Nested calls (e.g.
+    dispatch_next calling start_consultation) are each atomic on their own, and the outermost
+    one still rolls back everything, since restoring the earlier snapshot is a superset."""
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        last_now = self._last_now
+        flag_deadlines = dict(self._flag_deadlines)
+        events_length = len(self.events)
+        completed_length = len(self.completed)
+        current, on_emergency = self.current, self.on_emergency
+        emergencies_pending = self.emergencies_pending
+        away = [list(window) for window in self.away]
+        visit_fields = {visit_id: dict(visit.__dict__) for visit_id, visit in self.visits.items()}
+        try:
+            return method(self, *args, **kwargs)
+        except Exception:
+            self._last_now = last_now
+            self._flag_deadlines = flag_deadlines
+            del self.events[events_length:]
+            del self.completed[completed_length:]
+            self.current, self.on_emergency = current, on_emergency
+            self.emergencies_pending = emergencies_pending
+            self.away = away
+            for visit_id in list(self.visits):            # drop any newly created visit
+                if visit_id not in visit_fields:
+                    del self.visits[visit_id]
+            for visit_id, fields in visit_fields.items():  # undo mutations to existing visits
+                self.visits[visit_id].__dict__.update(fields)
+            raise
+    return wrapper
 
 
 @dataclass
@@ -204,6 +240,7 @@ class QueueManager:
     def waiting_visits(self, now: datetime) -> list[str]:
         return [v.visit_id for v in self.visits.values() if self._waiting(v, now)]
 
+    @_atomic
     def next_in_line(self, now: datetime) -> str | None:
         """Who start_consultation would call without an override reason; None if nobody, or if
         an emergency or a break takes priority right now. Never changes state."""
@@ -217,6 +254,7 @@ class QueueManager:
             return None
         return min(eligible, key=self._priority).visit_id
 
+    @_atomic
     def snapshot(self, visit_id: str, now: datetime) -> dict:
         self.advance_to(now)
         target = self._get(visit_id)
@@ -253,6 +291,7 @@ class QueueManager:
 
     # ----- timers --------------------------------------------------------------------------
 
+    @_atomic
     def advance_to(self, now: datetime) -> None:
         """Apply any no-show flag deadlines up to `now`. Call before reading or changing state."""
         self._check_time(now)
@@ -267,6 +306,7 @@ class QueueManager:
 
     # ----- booking and arrival ---------------------------------------------------------------
 
+    @_atomic
     def book_online(self, visit_id: str, patient_type: str | None, slot: datetime,
                     sequence: int, now: datetime, actor: str = "Reception") -> Visit:
         self._check_time(now)
@@ -279,6 +319,7 @@ class QueueManager:
         self._log(now, "new_booking", actor, visit)
         return visit
 
+    @_atomic
     def register_walk_in(self, visit_id: str, patient_type: str | None, sequence: int,
                          now: datetime, actor: str = "Reception") -> Visit:
         self._check_time(now)
@@ -290,6 +331,7 @@ class QueueManager:
         self._log(now, "new_registration", actor, visit)
         return visit
 
+    @_atomic
     def mark_arrived(self, visit_id: str, now: datetime, actor: str = "Reception") -> None:
         self._check_time(now)
         self.advance_to(now)
@@ -306,6 +348,7 @@ class QueueManager:
             self._log(now, "no_show_flag_cleared", actor, visit)
         self._log(now, "patient_arrived", actor, visit)
 
+    @_atomic
     def cancel(self, visit_id: str, now: datetime, actor: str = "Reception") -> None:
         self._check_time(now)
         self.advance_to(now)
@@ -322,6 +365,7 @@ class QueueManager:
 
     # ----- no-show workflow (online only; a walk-in who leaves is cancelled instead) ---------
 
+    @_atomic
     def confirm_no_show(self, visit_id: str, now: datetime, actor: str = "Reception") -> None:
         self._check_time(now)
         self.advance_to(now)
@@ -334,20 +378,26 @@ class QueueManager:
         visit.no_show_confirmed = True
         self._log(now, "no_show_confirmed", actor, visit)
 
+    @_atomic
     def restore_no_show(self, visit_id: str, now: datetime, actor: str = "Reception") -> None:
         """Undo a confirmed no-show. The patient is "expected" again: mark_arrived (when staff
         see them) will set their arrival time, and by then the late threshold has long passed,
-        so rule 2 applies (ordered among the walk-ins by that arrival time)."""
+        so rule 2 applies (ordered among the walk-ins by that arrival time). A fresh no-show
+        timer starts from now, the same no_show_flag_after_minutes as the original booking, so a
+        second no-show can also be flagged and confirmed; arrival or cancellation stops it, same
+        as the first timer (advance_to only flags a visit that is still neither)."""
         self._check_time(now)
         self.advance_to(now)
         visit = self._get(visit_id)
         if not visit.no_show_confirmed:
             raise QueueError(f"{visit_id} is not a confirmed no-show")
         visit.no_show_confirmed = False
+        self._flag_deadlines[visit_id] = now + self.no_show_after
         self._log(now, "no_show_restored", actor, visit)
 
     # ----- doctor availability (never a known-in-advance duration) ---------------------------
 
+    @_atomic
     def report_unavailable(self, now: datetime, actor: str = "Doctor") -> None:
         self._check_time(now)
         self.advance_to(now)
@@ -356,6 +406,7 @@ class QueueManager:
         self.away.append([now, None])
         self._log(now, "doctor_unavailable", actor)
 
+    @_atomic
     def report_available(self, now: datetime, actor: str = "Doctor") -> None:
         self._check_time(now)
         self.advance_to(now)
@@ -366,12 +417,14 @@ class QueueManager:
 
     # ----- emergencies (duration is never known in advance either) ---------------------------
 
+    @_atomic
     def report_emergency(self, now: datetime, actor: str = "Doctor") -> None:
         self._check_time(now)
         self.advance_to(now)
         self.emergencies_pending += 1
         self._log(now, "emergency_added", actor)
 
+    @_atomic
     def start_emergency(self, now: datetime, actor: str = "Doctor") -> None:
         self._check_time(now)
         self.advance_to(now)
@@ -379,12 +432,15 @@ class QueueManager:
             raise QueueError("cannot start an emergency while a consultation is running")
         if self.on_emergency:
             raise QueueError("an emergency is already in progress")
+        if not self._doctor_present(now):
+            raise QueueError("the doctor is not present")
         if self.emergencies_pending <= 0:
             raise QueueError("no emergency is pending")
         self.emergencies_pending -= 1
         self.on_emergency = True
         self._log(now, "emergency_started", actor)
 
+    @_atomic
     def finish_emergency(self, now: datetime, actor: str = "Doctor") -> None:
         self._check_time(now)
         self.advance_to(now)
@@ -395,11 +451,16 @@ class QueueManager:
 
     # ----- consultations -----------------------------------------------------------------
 
+    @_atomic
     def start_consultation(self, visit_id: str, now: datetime, actor: str = "Nurse",
                            reason: str | None = None) -> dict:
         """Call a patient in. In order (the choice next_in_line would make) needs no reason;
         any other choice (rule 7) does. Calling a second patient while one is in consultation,
-        or calling someone who has not arrived, is rejected even with a reason."""
+        or calling someone who has not arrived, is rejected even with a reason. An empty or
+        whitespace-only reason does not count as one: staff must give a real reason."""
+        reason = reason.strip() if reason is not None else None
+        if not reason:
+            reason = None
         self._check_time(now)
         self.advance_to(now)
         if self.current is not None:
@@ -426,6 +487,7 @@ class QueueManager:
             event["reason"] = reason
         return event
 
+    @_atomic
     def finish_consultation(self, now: datetime, actor: str = "Doctor") -> None:
         self._check_time(now)
         self.advance_to(now)
@@ -439,6 +501,7 @@ class QueueManager:
         self.current = None
         self._log(now, "consultation_completed", actor, visit)
 
+    @_atomic
     def dispatch_next(self, now: datetime, actor: str = "Nurse") -> str | None:
         """Convenience: start whatever has priority, if the doctor is free. Runs only when
         called; nothing in this module calls it automatically."""

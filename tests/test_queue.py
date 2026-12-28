@@ -352,3 +352,105 @@ def test_app_config_windows_match_data_config():
     assert app_cfg["online"]["late_threshold_minutes"] == data_cfg["online"]["priority_grace_minutes"]
     assert (app_cfg["online"]["no_show_flag_after_minutes"]
            == data_cfg["online"]["no_show_flag_after_minutes"])
+
+
+# ----- post-review fixes (reported after the branch was first reviewed) --------------------
+
+def test_fix1_empty_or_whitespace_reason_is_treated_as_no_reason(manager):
+    manager.register_walk_in("W1", "New", sequence=1, now=t(9))
+    manager.register_walk_in("W2", "New", sequence=2, now=t(9, 1))
+    with pytest.raises(QueueError):
+        manager.start_consultation("W2", now=t(9, 2), reason="")
+    with pytest.raises(QueueError):
+        manager.start_consultation("W2", now=t(9, 2), reason="   ")
+    # a real reason still works
+    event = manager.start_consultation("W2", now=t(9, 2), reason="  family request  ")
+    assert event["reason"] == "family request"
+
+
+def test_fix2_start_emergency_requires_the_doctor_present(manager):
+    manager.report_unavailable(now=t(9, 1))
+    manager.report_emergency(now=t(9, 2))         # reporting must still work while away
+    with pytest.raises(QueueError):
+        manager.start_emergency(now=t(9, 3))
+    manager.report_available(now=t(9, 4))
+    manager.start_emergency(now=t(9, 5))            # now it works
+    assert manager.on_emergency
+
+
+def test_fix2_start_emergency_rejected_before_shift_start(schedule):
+    manager = make_manager(schedule, "D-fix2")
+    manager.report_emergency(now=t(8, 0))          # before the 9:00 shift start; must still work
+    with pytest.raises(QueueError):
+        manager.start_emergency(now=t(8, 30))
+    manager.start_emergency(now=t(9, 0))
+    assert manager.on_emergency
+
+
+def test_fix3_restore_no_show_starts_a_new_timer(manager):
+    manager.book_online("C", "New", slot=t(10), sequence=1, now=t(8))
+    manager.advance_to(t(10, 30))
+    manager.confirm_no_show("C", now=t(10, 31))
+    manager.restore_no_show("C", now=t(11, 0))
+    manager.advance_to(t(11, 29, 59))
+    assert not manager.visits["C"].no_show_flagged
+    manager.advance_to(t(11, 30))
+    assert manager.visits["C"].no_show_flagged       # a second timer, from the restore time
+    manager.confirm_no_show("C", now=t(11, 31))       # so a second no-show can be confirmed
+    assert manager.visits["C"].no_show_confirmed
+
+
+def test_fix3_restore_no_show_timer_stopped_by_arrival(manager):
+    manager.book_online("D", "New", slot=t(10), sequence=1, now=t(8))
+    manager.advance_to(t(10, 30))
+    manager.confirm_no_show("D", now=t(10, 31))
+    manager.restore_no_show("D", now=t(11, 0))
+    manager.mark_arrived("D", now=t(11, 10))
+    manager.advance_to(t(11, 30))
+    assert not manager.visits["D"].no_show_flagged
+
+
+def test_fix3_restore_no_show_timer_stopped_by_cancellation(manager):
+    manager.book_online("E", "New", slot=t(10), sequence=1, now=t(8))
+    manager.advance_to(t(10, 30))
+    manager.confirm_no_show("E", now=t(10, 31))
+    manager.restore_no_show("E", now=t(11, 0))
+    manager.cancel("E", now=t(11, 10))
+    manager.advance_to(t(11, 30))
+    assert not manager.visits["E"].no_show_flagged
+
+
+def test_fix4_rejected_event_leaves_the_clock_unchanged(manager):
+    manager.register_walk_in("W", "New", sequence=1, now=t(9))
+    before = manager._last_now
+    with pytest.raises(QueueError):
+        manager.register_walk_in("W", "Follow-up", sequence=2, now=t(9, 30))   # duplicate id
+    assert manager._last_now == before
+    # an earlier, perfectly legitimate event must still be accepted: the rejected call above
+    # (now=9:30) must not have moved the clock forward and blocked it
+    manager.register_walk_in("X", "New", sequence=2, now=t(9, 5))
+
+
+def test_fix4_rejected_event_leaves_flags_timers_and_log_unchanged(manager):
+    manager.book_online("C", "New", slot=t(10), sequence=1, now=t(8))
+    before_events = len(manager.events)
+    with pytest.raises(QueueError):
+        manager.cancel("UNKNOWN", now=t(10, 30))   # unknown visit; advance_to(now) would flag C
+    assert not manager.visits["C"].no_show_flagged
+    assert "C" in manager._flag_deadlines
+    assert len(manager.events) == before_events
+    # the rejected call must not have consumed the timer: it still fires on a real event at 10:30
+    manager.advance_to(t(10, 30))
+    assert manager.visits["C"].no_show_flagged
+
+
+def test_fix4_rejected_start_consultation_leaves_state_unchanged(manager):
+    manager.register_walk_in("W1", "New", sequence=1, now=t(9))
+    manager.register_walk_in("W2", "New", sequence=2, now=t(9, 1))
+    before_events = len(manager.events)
+    with pytest.raises(QueueError):
+        manager.start_consultation("W2", now=t(9, 2))   # out of order, no reason
+    assert manager.current is None
+    assert manager.visits["W2"].start is None
+    assert len(manager.events) == before_events
+    assert manager._last_now == t(9, 1)
