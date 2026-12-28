@@ -1,6 +1,11 @@
 # Live queue-manager policy (build step 8; spec 3.6, 6.2D). Minutes unless noted.
 # Confirmed with the user 2026-12-28 (see CLAUDE.md queue rules), for the queue manager only.
 
+fallback:
+  # Minimum width of the range shown for a rule-based estimate (no model). The range is centred
+  # on the estimate; the rounding step is the model's saved display rule.
+  min_width_minutes: 20
+
 online:
   # An online patient is still "on time" (holds slot priority) if they arrive within this many
   # minutes of their slot. Exactly this many minutes late still counts as on time (<=, not <).
