@@ -6,7 +6,7 @@ OPD patient waiting-time prediction: a two-stage ML system (consultation duratio
 
 **[PROJECT_SPEC.md](PROJECT_SPEC.md) is the source of truth** for methodology, architecture, data schema and research papers. Read the relevant section before implementing. Never silently assume anything marked **TBD**; ask.
 
-**Current state:** synthetic data generation and validation (step 3) the queue-based baseline with a chronological split (step 4) the Stage 1 consultation-time models (step 5) the Stage 1-derived Stage 2 inputs (step 6) the Stage 2 waiting-time models with prediction intervals (step 7) and the doctor-wise queue manager (step 8) are built. Everything else below is still proposed.
+**Current state:** synthetic data generation and validation (step 3) the queue-based baseline with a chronological split (step 4) the Stage 1 consultation-time models (step 5) the Stage 1-derived Stage 2 inputs (step 6) the Stage 2 waiting-time models with prediction intervals (step 7) the doctor-wise queue manager (step 8) and the prediction service (part of step 9) are built. Everything else below is still proposed.
 
 ## Commands
 
@@ -31,7 +31,7 @@ Activate `.venv` first. Generate, validate, evaluate, train Stage 1 and 2, build
 ## Layout (spec §7.1; built parts noted)
 
 ```
-configs/          data_config.yaml, model_config.yaml, final_model_config.yaml (pins the selected settings, with the source of each); app_config.yaml (live queue-manager policy, step 8)
+configs/          data_config.yaml, model_config.yaml, final_model_config.yaml (pins the selected settings, with the source of each); app_config.yaml (live queue-manager policy, step 8; fallback range width)
 data/             raw/, synthetic/, processed/
 scripts/          CLI entry points (see Commands)
 src/data/         schema, generator, validation, splitting; preprocessing (not built)
@@ -40,11 +40,11 @@ src/models/       baseline; stage1/ (candidates shared by both stages, training)
 src/evaluation/   metrics, reports
 src/queue/        queue_manager, event_processor, scheduler (built, step 8)
 src/notifications/  message_builder, notification_service
-src/services/     prediction_service, model_registry
+src/services/     prediction_service, model_registry (built, step 9)
 src/backend/      app, routes/, schemas/
 src/frontend/     TBD
 artifacts/        models/, evaluation/
-tests/            test_data, test_baseline, test_stage1, test_stage2_inputs, test_stage2, test_queue, test_queue_replay; others not built
+tests/            test_data, test_baseline, test_stage1, test_stage2_inputs, test_stage2, test_queue, test_queue_replay, test_model_registry, test_prediction_service, test_prediction_replay; others not built
 docs/             architecture.md, data_dictionary.md
 ```
 
@@ -97,6 +97,8 @@ Decided for **synthetic data only** (2026-12-18; confirm with the hospital befor
 - Priority: emergency, then online patients whose slot is due, then walk-ins; more than 15 minutes late queues as a walk-in.
 - Queue manager (approved 2026-12-28, amended 2026-12-29; `src/queue/`, `configs/app_config.yaml`): calling a patient in, or starting an emergency, is always an explicit staff action, never automatic; `dispatch_next` is a convenience that performs the in-order choice, but only when called. Starting an emergency requires the doctor to be present (not off-shift or away), the same as calling a patient in; reporting one does not, so staff can always report an emergency, even while the doctor is away. A no-show is flagged automatically 30 minutes after the slot (online only, since a slot is required; a walk-in who leaves is cancelled by staff instead) but is never removed without staff confirmation. Staff can restore a confirmed no-show; rule 2 then applies, ordered among the walk-ins by their arrival/restoration time, and a fresh 30-minute no-show timer starts from the restore time, so a second no-show can also be flagged and confirmed (arrival or cancellation still stops it, as for the first timer). Staff can call a patient out of order with a required, logged reason — except starting a second consultation while one is running, or calling someone who has not arrived, which no reason permits.
 
+- Prediction service (approved 2026-12-28; `src/services/`): only patients who have arrived and are waiting get an estimate; online patients not yet arrived get their booked time and no estimate; confirmed no-shows are left out. The wait and the start window count from now for walk-ins and from the later of now and the slot for online patients. If the doctor is not in the training data, or a prediction fails (the full error is logged), the doctor's whole queue falls back to the queue baseline built from training days, labelled `rule_based` with the reason; its range is the estimate ±10 minutes passed through `display_window` with a 20-minute minimum width (`configs/app_config.yaml`). A specialty with no training average gives no estimate, labelled `unavailable`. The service refuses to start on missing or unreadable model files, models from different runs, or different library versions.
+
 Still open:
 
 - **Modeling:** interval method, acceptance thresholds, confidence and fallback formulas, cold-start sample threshold, retraining and drift rules.
@@ -141,6 +143,16 @@ Training-day Stage 1 predictions are out-of-fold from 5 day blocks, which includ
 
 The queue manager (`src/queue/`) produces a waiting-time snapshot for any waiting patient, with the same field names and meanings as `waiting_time_training.csv`. It always leaves `predicted_service_time_ahead` and `current_patient_remaining_time` empty, for the prediction service (step 9) to fill from Stage 1 predictions — exactly as step 6 does for the synthetic data; never from actual durations. `configs/app_config.yaml`'s `snapshots.recent_window_minutes` (60) and `snapshots.upcoming_booked_window_minutes` (120) must keep matching `configs/data_config.yaml`'s: the trained Stage 2 model's features assume these exact windows (`tests/test_queue.py::test_app_config_windows_match_data_config` checks this). Replayed 231 simulated doctor-days (6,393 visits) through the queue manager and compared every snapshot and calling decision against the generator's own output: exact match (`tests/test_queue_replay.py`).
 
+## Step 9 notes (prediction service)
+
+`PredictionService.predict_for_doctor(manager, now)` estimates one doctor's queue in a batch. Results name each model's created date and file hash prefix. Event-triggered and periodic recalculation is still to be built with the backend.
+
+- **Idle gap (synthetic data only):** the generator calls the next patient instantly, so the models have almost no training rows with an idle doctor and patients waiting. If `dispatch_next` would start someone, the service (on the copy) estimates that patient from the current state, calls `dispatch_next`, and estimates everyone else from the state after it; with a pending emergency, everyone is estimated after it starts.
+- **Before the shift (synthetic data only):** the queue is estimated as of the shift start, and the wait counts from the later of the shift start and the slot, for model and rule-based estimates. `prediction_time` stays the real time, and no estimated start is before the shift.
+- **Predicting is read-only:** it works on a copy of the queue. The backend must call `advance_to` regularly, or due no-show flags will not reach the real queue until its next event.
+- **Known gap, fix before deployment:** the training records do not hash the `.joblib` files (only the Stage 1 JSON record is hashed). A model file from another run with the same library versions would load, except an `intervals.joblib` with different offsets.
+- Checked (synthetic data): all 47,181 validation and test rows of `stage2_predictions.csv` reproduced within 1e-6; 33 replayed doctor-days gave 6,939 estimates, all from the models; a queue of 59 waiting patients updates in under 0.15 s, including in the idle gap. Before the idle-gap fix, 41% of point estimates on 33 replayed doctor-days moved by more than 10 minutes at the next call; after it, none did.
+
 ## MVP build order
 
 The spec does not mark an MVP cut-off; this is its full build order (§7.5).
@@ -153,7 +165,7 @@ The spec does not mark an MVP cut-off; this is its full build order (§7.5).
 6. Produce out-of-sample/time-ordered Stage 1 predictions. **Done.**
 7. Build, train and evaluate Stage 2, including prediction ranges. **Done.**
 8. Queue manager, schedule logic, event processor. **Done.**
-9. Prediction service with event-triggered and periodic recalculation.
+9. Prediction service with event-triggered and periodic recalculation. **Prediction service done;** event-triggered and periodic recalculation still to be built with the backend.
 10. Staff roles, dashboard/API, patient display.
 11. Notification threshold and WhatsApp integration (after provider selection).
 12. Tests, evaluation reports, audit trail, deployment docs.
