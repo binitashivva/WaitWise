@@ -1,0 +1,19 @@
+# Live queue-manager policy (build step 8; spec 3.6, 6.2D). Minutes unless noted.
+# Confirmed with the user 2026-12-28 (see CLAUDE.md queue rules), for the queue manager only.
+
+online:
+  # An online patient is still "on time" (holds slot priority) if they arrive within this many
+  # minutes of their slot. Exactly this many minutes late still counts as on time (<=, not <).
+  late_threshold_minutes: 15
+  # The system flags (not removes) a no-show this many minutes after the slot, for an online
+  # patient who has not arrived. Staff confirmation is always required before removal.
+  no_show_flag_after_minutes: 30
+
+snapshots:
+  # Window for doctor_recent_avg_service_time / doctor_recent_patient_count.
+  recent_window_minutes: 60
+  # Window for booked_ahead_upcoming.
+  upcoming_booked_window_minutes: 120
+  # Both values must match configs/data_config.yaml's snapshots.recent_window_minutes and
+  # snapshots.upcoming_booked_window_minutes: the trained Stage 2 model's features assume these
+  # exact windows. tests/test_queue.py::test_app_config_windows_match_data_config checks this.
