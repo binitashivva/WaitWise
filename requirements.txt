@@ -8,3 +8,16 @@ xgboost==3.5.0
 lightgbm==4.7.0
 catboost==1.2.10
 joblib==1.6.0
+
+# Backend (Phase 3B)
+sqlalchemy==2.1.10
+alembic==1.20.1
+psycopg[binary]==3.3.11
+python-dotenv==1.2.5
+tzdata==2026.6
+fastapi==0.170.2
+starlette==1.11.2
+pydantic==2.14.4
+uvicorn==0.58.0
+argon2-cffi==25.1.0
+httpx==0.29.0
