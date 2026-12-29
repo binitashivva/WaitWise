@@ -6,7 +6,7 @@ OPD patient waiting-time prediction: a two-stage ML system (consultation duratio
 
 **[PROJECT_SPEC.md](PROJECT_SPEC.md) is the source of truth** for methodology, architecture, data schema and research papers. Read the relevant section before implementing. Never silently assume anything marked **TBD**; ask.
 
-**Current state:** synthetic data generation and validation (step 3) the queue-based baseline with a chronological split (step 4) the Stage 1 consultation-time models (step 5) the Stage 1-derived Stage 2 inputs (step 6) the Stage 2 waiting-time models with prediction intervals (step 7) the doctor-wise queue manager (step 8) and the prediction service (part of step 9) are built. Everything else below is still proposed.
+**Current state:** synthetic data generation and validation (step 3) the queue-based baseline with a chronological split (step 4) the Stage 1 consultation-time models (step 5) the Stage 1-derived Stage 2 inputs (step 6) the Stage 2 waiting-time models with prediction intervals (step 7) the doctor-wise queue manager (step 8), the prediction service (step 9) and Phase 3B Part A of the backend (database, saved and rebuilt queues, regular refresh) are built. There is no server or API yet. Everything else below is still proposed.
 
 ## Commands
 
@@ -21,7 +21,8 @@ OPD patient waiting-time prediction: a two-stage ML system (consultation duratio
 | Final training | `python scripts/train_final_stage1.py`, then `python scripts/train_final_stage2.py` (seconds, then a few minutes; trains only the selected models on training days with the settings in `configs/final_model_config.yaml`; writes `artifacts/final/`; Stage 2 saves nothing and exits with an error if the acceptance or coverage gates fail) |
 | Evaluate | `python scripts/evaluate_models.py` (baseline, plus baseline vs Stage 2 once `train_stage2.py` has run; writes `artifacts/evaluation/`) |
 | Simulate | `python scripts/run_simulation.py` |
-| Test | `pytest` |
+| Backend setup | Create the PostgreSQL role and the `waitwise` and `waitwise_test` databases once, `Copy-Item .env.example .env` and fill it in, then `python scripts/load_doctors.py` (migrates `waitwise` and loads the 11 synthetic doctors and their hours; needs `data/synthetic/`) |
+| Test | `pytest` (database tests use only `waitwise_test`, **which they erase**, and are skipped with a reason if `.env` or the database is missing; skipped is not passed) |
 | Run app (backend/frontend) | TBD (framework not chosen) |
 | Build | TBD |
 | Lint / format | TBD |
@@ -31,9 +32,10 @@ Activate `.venv` first. Generate, validate, evaluate, train Stage 1 and 2, build
 ## Layout (spec §7.1; built parts noted)
 
 ```
-configs/          data_config.yaml, model_config.yaml, final_model_config.yaml (pins the selected settings, with the source of each); app_config.yaml (live queue-manager policy, step 8; fallback range width)
+configs/          data_config.yaml, model_config.yaml, final_model_config.yaml (pins the selected settings, with the source of each); app_config.yaml (live queue-manager policy, step 8; fallback range width); backend_config.yaml (time zone, refresh, out-of-date limits, booking limits)
 data/             raw/, synthetic/, processed/
 scripts/          CLI entry points (see Commands)
+migrations/       Alembic database migrations (with alembic.ini)
 src/data/         schema, generator, validation, splitting; preprocessing (not built)
 src/features/     stage1_features; stage2_features (Stage 1-derived columns and Stage 2 model features)
 src/models/       baseline; stage1/ (candidates shared by both stages, training); stage2/ (training, intervals); final_training.py (logic of the final scripts)
@@ -41,10 +43,10 @@ src/evaluation/   metrics, reports
 src/queue/        queue_manager, event_processor, scheduler (built, step 8)
 src/notifications/  message_builder, notification_service
 src/services/     prediction_service, model_registry (built, step 9)
-src/backend/      app, routes/, schemas/
+src/backend/      settings, clock, db, models, actions, queue_store, queue_registry, rules, schedules, refresh (built, Part A); app, routes/, schemas/, auth, patient_link (Part B)
 src/frontend/     TBD
 artifacts/        models/, evaluation/
-tests/            test_data, test_baseline, test_stage1, test_stage2_inputs, test_stage2, test_queue, test_queue_replay, test_model_registry, test_prediction_service, test_prediction_replay; others not built
+tests/            test_data, test_baseline, test_stage1, test_stage2_inputs, test_stage2, test_queue, test_queue_replay, test_model_registry, test_prediction_service, test_prediction_replay, test_backend_basics, test_backend_queue, test_backend_restart; others not built
 docs/             architecture.md, data_dictionary.md
 ```
 
@@ -99,10 +101,19 @@ Decided for **synthetic data only** (2026-12-18; confirm with the hospital befor
 
 - Prediction service (approved 2026-12-28; `src/services/`): only patients who have arrived and are waiting get an estimate; online patients not yet arrived get their booked time and no estimate; confirmed no-shows are left out. The wait and the start window count from now for walk-ins and from the later of now and the slot for online patients. If the doctor is not in the training data, or a prediction fails (the full error is logged), the doctor's whole queue falls back to the queue baseline built from training days, labelled `rule_based` with the reason; its range is the estimate ±10 minutes passed through `display_window` with a 20-minute minimum width (`configs/app_config.yaml`). A specialty with no training average gives no estimate, labelled `unavailable`. The service refuses to start on missing or unreadable model files, models from different runs, or different library versions.
 
+- Backend (approved 2026-12-29; `src/backend/`, `configs/backend_config.yaml`):
+  - **Roles:** as Phase 3B's rule 8, amended: nurses may also report, start and finish emergencies and mark a doctor unavailable or available, for any doctor. The real user and role are recorded. Doctors act on their own queue only. Reception may view queues; Admin sees the audit history, not live queues.
+  - **Booking limits:** no past slots or non-working days; slots 09:00–15:30 on a 5-minute grid, within the shift, outside breaks, one booking per slot. Walk-ins register from any time on a working day (also before the shift) until 15:30.
+  - **Days:** arrivals, calls, emergencies and availability only on the day itself; bookings and cancellations also for future days; no queue actions on past days. At the end of the day unfinished visits stay as they are: nothing is finished, cancelled or flagged automatically.
+  - **Schedules:** a change applies to one date, only before its shift starts, and is refused (listing them) if existing bookings would fall outside the new hours or in a break.
+  - **Calling:** "call next" names the patient the staff member saw as next and is refused if that has changed; finishing names the patient too. A repeated `request_id` with the same content returns the first result; with different content it is refused.
+  - **Patients ahead:** from the real queue, with nobody assumed called; before the shift, as of the shift start.
+  - **Out-of-date estimates:** the recalculation failed, or they are older than 3 minutes, or a newer action has had no successful recalculation within 5 seconds (both limits in config), or the queue cannot be rebuilt.
+
 Still open:
 
 - **Modeling:** interval method, acceptance thresholds, confidence and fallback formulas, cold-start sample threshold, retraining and drift rules.
-- **Stack:** backend/frontend, database, hosting, auth and API schemas, notification provider and retries, refresh interval.
+- **Stack:** FastAPI, PostgreSQL and React are chosen (React not started). Open: hosting, API schemas, notification provider and retries.
 - **Other:** project name; verify `[Verify ...]` citation markers and never invent bibliographic details.
 
 ## Baseline results (synthetic data, test partition, minutes)
@@ -145,13 +156,25 @@ The queue manager (`src/queue/`) produces a waiting-time snapshot for any waitin
 
 ## Step 9 notes (prediction service)
 
-`PredictionService.predict_for_doctor(manager, now)` estimates one doctor's queue in a batch. Results name each model's created date and file hash prefix. Event-triggered and periodic recalculation is still to be built with the backend.
+`PredictionService.predict_for_doctor(manager, now)` estimates one doctor's queue in a batch. Results name each model's created date and file hash prefix. The backend (below) recalculates after each action and every minute.
 
 - **Idle gap (synthetic data only):** the generator calls the next patient instantly, so the models have almost no training rows with an idle doctor and patients waiting. If `dispatch_next` would start someone, the service (on the copy) estimates that patient from the current state, calls `dispatch_next`, and estimates everyone else from the state after it; with a pending emergency, everyone is estimated after it starts.
 - **Before the shift (synthetic data only):** the queue is estimated as of the shift start, and the wait counts from the later of the shift start and the slot, for model and rule-based estimates. `prediction_time` stays the real time, and no estimated start is before the shift.
 - **Predicting is read-only:** it works on a copy of the queue. The backend must call `advance_to` regularly, or due no-show flags will not reach the real queue until its next event.
 - **Known gap, fix before deployment:** the training records do not hash the `.joblib` files (only the Stage 1 JSON record is hashed). A model file from another run with the same library versions would load, except an `intervals.joblib` with different offsets.
 - Checked (synthetic data): all 47,181 validation and test rows of `stage2_predictions.csv` reproduced within 1e-6; 33 replayed doctor-days gave 6,939 estimates, all from the models; a queue of 59 waiting patients updates in under 0.15 s, including in the idle gap. Before the idle-gap fix, 41% of point estimates on 33 replayed doctor-days moved by more than 10 minutes at the next call; after it, none did.
+
+## Backend notes (Phase 3B)
+
+- **Saving:** one `QueueManager` per doctor per day. Each accepted action is saved in `queue_actions` with all its arguments, exact time, order, user and role; `advance_to` is saved too when it flags a no-show. The queue row freezes the schedule and policy it was created with. The queue manager's event log alone cannot rebuild a queue.
+- **Staying in step:** under a per-doctor lock, apply to a copy, save in one transaction, then make the copy live. If a save fails or its outcome is unknown, drop the live queue and rebuild it from the database; retrying with the same `request_id` is safe. A queue that cannot be replayed is put out of use.
+- **One server process:** a PostgreSQL advisory lock; if it is lost, all actions are refused until it is held again and the queues are rebuilt.
+- **Time:** only `src/backend/clock.py` reads the clock and converts to the hospital zone (Asia/Kolkata); tests replace its source. If the clock steps back, an action takes the previous action's time.
+- **Refresh:** every minute, today's queues with someone waiting or expected are recalculated and due no-show flags saved. Every run is kept; model versions and libraries are on `prediction_runs`. Only waiting patients have prediction rows.
+- **`.env`:** database login and patient-link secret; git-ignored. Commit only `.env.example`.
+- **Checked:** two simulated days with three doctors plus a scripted no-show queue, restarted 26 times, matched a server that never stopped at every step; refreshing all 11 doctors takes under 1 s.
+
+**Left for Part B:** the server that starts the refresh; logins (server-side sessions, CSRF token, 30-minute idle and 12-hour limits, 5 failed logins lock for 15 minutes) and `create_admin`; roles and API endpoints; admin management, including **editing weekly schedules** (only date changes exist now); the patient link (expires after the visit day, read-only, shows status, own token number, booked time, waiting range as clock times, patients ahead, last update and a "rough estimate" label; no range when out of date; wrong and expired codes get the same answer; codes stored only as hashes and kept out of logs).
 
 ## MVP build order
 
@@ -165,7 +188,7 @@ The spec does not mark an MVP cut-off; this is its full build order (§7.5).
 6. Produce out-of-sample/time-ordered Stage 1 predictions. **Done.**
 7. Build, train and evaluate Stage 2, including prediction ranges. **Done.**
 8. Queue manager, schedule logic, event processor. **Done.**
-9. Prediction service with event-triggered and periodic recalculation. **Prediction service done;** event-triggered and periodic recalculation still to be built with the backend.
+9. Prediction service with event-triggered and periodic recalculation. **Done** (the refresh runs once Part B's server starts it).
 10. Staff roles, dashboard/API, patient display.
 11. Notification threshold and WhatsApp integration (after provider selection).
 12. Tests, evaluation reports, audit trail, deployment docs.
