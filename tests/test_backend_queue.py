@@ -11,15 +11,16 @@ from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from sqlalchemy import func, select, text
 
-from src.backend import queue_store
+from src.backend import queue_store, schedules, settings
 from src.backend.actions import ActionRejected
 from src.backend.db import ServerLock
 from src.backend.models import (Base, Doctor, PredictionRun, Queue, QueueAction, QueueEvent,
-                                ScheduleTemplate)
+                                ScheduleOverride, ScheduleTemplate)
 from src.backend.queue_registry import RequestIdReused, SaveFailed, Unavailable
 from tests.backend_support import (ADMIN, DOCTOR, MONDAY, NURSE, RECEPTION, db_url,  # noqa: F401
                                    desk, engine, make_registry, minutes_later, now, service, state)
-from tests.service_support import needs_models
+from src.data.generator import load_config
+from tests.service_support import DATA, needs_models
 
 pytestmark = needs_models
 
@@ -460,3 +461,62 @@ def test_a_day_off_refuses_new_visits(desk, now):
     now.set(9, 0)
     with pytest.raises(ActionRejected, match="does not work"):
         desk.do("register_walk_in", actor=RECEPTION, patient_type="New")
+
+
+# ----- gaps closed before Part B ---------------------------------------------------------------
+
+def set_active(desk, doctor, active):
+    with desk.registry.sessions.begin() as session:
+        session.get(Doctor, doctor).active = active
+
+
+def test_an_inactive_doctor_takes_no_new_patients_but_existing_ones_are_handled(desk, now):
+    booked = desk.book("10:00")
+    now.set(9, 0)
+    waiting = desk.walk_in()
+    set_active(desk, "D-CAR-01", False)                       # the queue already exists
+    with pytest.raises(ActionRejected, match="inactive"):
+        desk.walk_in()
+    with pytest.raises(ActionRejected, match="inactive"):
+        desk.book("11:00")
+    desk.do("mark_arrived", visit_id=booked)
+    desk.do("call_next", actor=NURSE, visit_id=waiting)
+    desk.do("finish_consultation", actor=NURSE, visit_id=waiting)
+    desk.do("cancel", visit_id=booked)
+
+
+@pytest.mark.parametrize("bad", [
+    hours("17:00", "09:00", ()), hours("09:00", "09:00", ()),
+    hours(breaks=[("14:00", "13:00")]), hours(breaks=[("13:00", "13:00")]),
+    hours(breaks=[("08:30", "09:30")]), hours(breaks=[("16:30", "17:30")]),
+    hours(breaks=[("11:00", "12:00"), ("11:30", "12:30")]),
+    hours(breaks=[("13:00", "14:00"), ("11:30", "12:00")]),
+    hours("9:00", "17:00", ()), hours("09:00", "25:00", ()),
+], ids=["ends-first", "empty-shift", "break-ends-first", "empty-break", "break-before-shift",
+        "break-after-shift", "overlap", "out-of-order", "not-hh-mm", "no-such-time"])
+def test_impossible_hours_are_refused_and_not_saved(desk, bad):
+    desk.book("10:00")
+    with pytest.raises(ActionRejected, match="hours"):
+        desk.registry.set_schedule("D-CAR-01", MONDAY, bad, ADMIN, "bad-hours")
+    with pytest.raises(ActionRejected, match="hours"):             # also with no queue yet
+        desk.registry.set_schedule("D-GYN-01", MONDAY, bad, ADMIN, "bad-hours-2")
+    assert count(desk, ScheduleOverride) == 0 and count(desk, QueueAction) == 1
+
+
+def test_bookings_more_than_fourteen_days_ahead_are_refused(desk):
+    desk.book("10:00", day=MONDAY + timedelta(days=14))
+    with pytest.raises(ActionRejected, match="14 days ahead"):
+        desk.book("10:00", day=MONDAY + timedelta(days=15))
+
+
+def test_loading_the_doctors_again_keeps_the_admins_changes(desk):
+    set_active(desk, "D-CAR-01", False)
+    desk.registry.set_weekly_hours("D-CAR-01", 0, hours("10:00", "16:00"), ADMIN, "weekly-1")
+    desk.registry.set_weekly_hours("D-GYN-01", 1, None, ADMIN, "weekly-2")
+    with desk.registry.sessions.begin() as session:
+        added = schedules.load_doctors(session, DATA, load_config(settings.DATA_CONFIG))
+    assert added == 0
+    with desk.registry.sessions() as session:
+        assert not session.get(Doctor, "D-CAR-01").active
+        assert session.get(ScheduleTemplate, ("D-CAR-01", 0)).shift_start == "10:00"
+        assert session.get(ScheduleTemplate, ("D-GYN-01", 1)) is None

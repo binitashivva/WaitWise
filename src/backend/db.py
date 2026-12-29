@@ -13,7 +13,9 @@ LOCK_KEY = 0x57414954          # "WAIT"; any fixed number below 2**31
 
 
 def make_engine(url: URL):
-    return create_engine(url, pool_pre_ping=True)
+    # hide_parameters keeps values (hashes among them) out of logged database errors.
+    return create_engine(url, pool_pre_ping=True, pool_size=10, max_overflow=30,
+                         hide_parameters=True)
 
 
 def make_sessions(engine) -> sessionmaker[Session]:

@@ -15,15 +15,16 @@ import threading
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date
+from typing import Callable
 
 from sqlalchemy import select, update
 from sqlalchemy.exc import SQLAlchemyError
 
-from src.backend import actions, clock, queue_store, rules, schedules
+from src.backend import actions, clock, patient_link, queue_store, rules, schedules
 from src.backend.actions import ActionRejected
 from src.backend.db import ServerLock, make_sessions
 from src.backend.models import (AdminAudit, Doctor, Prediction, PredictionRun, Queue, QueueAction,
-                                ScheduleOverride, VisitRow)
+                                ScheduleOverride, ScheduleTemplate, VisitRow)
 from src.backend.queue_store import LiveQueue
 from src.backend.refresh import is_out_of_date
 
@@ -46,6 +47,10 @@ class LockLost(Exception):
     pass
 
 
+class NotFound(Exception):
+    pass
+
+
 @dataclass(frozen=True)
 class Actor:
     user_id: int | None
@@ -54,10 +59,13 @@ class Actor:
 
 SYSTEM = Actor(None, "System")
 STAFF_ACTIONS = set(actions.ACTIONS) - {"advance_to", "change_schedule"}
+NEW_PATIENT = ("book_online", "register_walk_in")
 
 
 class QueueRegistry:
-    def __init__(self, engine, service, app_cfg: dict, backend_cfg: dict):
+    def __init__(self, engine, service, app_cfg: dict, backend_cfg: dict,
+                 link_hash: Callable[[str, int], str] | None = None):
+        self._link_hash = link_hash                      # (visit_id, version) -> stored hash
         self.sessions = make_sessions(engine)
         self.service = service
         self.policy = queue_store.policy_from(app_cfg)
@@ -79,6 +87,9 @@ class QueueRegistry:
 
     def close(self) -> None:
         self.lock.release()
+
+    def doctor_lock(self, doctor_id: str):
+        return self._doctor_locks[doctor_id]
 
     def _require_lock(self) -> None:
         with self._guard:
@@ -144,6 +155,8 @@ class QueueRegistry:
                         return prior.result
                     epoch = self._epoch
                     live = self._live(session, doctor_id, day)
+                    if action in NEW_PATIENT and not session.get(Doctor, doctor_id).active:
+                        raise ActionRejected("this doctor is inactive and takes no new patients")
                     working = schedules.schedule_for(session, doctor_id, day) is not None
             except SQLAlchemyError as exc:
                 raise Unavailable("the database is unavailable") from exc
@@ -154,7 +167,7 @@ class QueueRegistry:
             at = max(now, live.last_time or now)            # never earlier than the last action
             rules.check_action(action, args, live.manager, day, now, working, self.booking)
             full = dict(args)
-            if action in ("book_online", "register_walk_in"):
+            if action in NEW_PATIENT:
                 full["sequence"] = live.next_token
                 full["visit_id"] = f"V-{doctor_id}-{day:%Y%m%d}-{live.next_token:03d}"
             elif "visit_id" in full and full["visit_id"] not in live.manager.visits:
@@ -198,7 +211,9 @@ class QueueRegistry:
                         token_number=args["sequence"], patient_type=args["patient_type"],
                         online=action == "book_online",
                         slot=None if slot is None else clock.to_db(clock.from_text(slot)),
-                        created_at=clock.to_db(at)))
+                        created_at=clock.to_db(at),
+                        link_hash=self._link_hash and self._link_hash(args["visit_id"], 1),
+                        link_expires_at=clock.to_db(patient_link.expires_at(manager.day))))
                 run_before = session.scalar(
                     select(PredictionRun.id).where(PredictionRun.queue_id == queue_id,
                                                    PredictionRun.succeeded)
@@ -251,16 +266,14 @@ class QueueRegistry:
         target = f"{doctor_id} {day}"
         with self._doctor_locks[doctor_id]:
             self._require_lock()
+            if hours is not None:
+                schedules.check_hours(**hours)
             now = clock.now()
             iso = None if hours is None else schedules.hours_text(day, **hours)
             try:
                 with self.sessions() as session:
-                    prior = session.scalar(select(AdminAudit).where(
-                        AdminAudit.details["request_id"].astext == request_id))
-                    if prior is not None:
-                        if (prior.user_id, prior.target, prior.details["hours"]) != (
-                                actor.user_id, target, hours):
-                            raise RequestIdReused("this request id was used for something else")
+                    if self._repeated(session, request_id, actor, "set_schedule", target,
+                                      {"hours": hours}):
                         self._catch_up(doctor_id, day)
                         return
                     if session.get(Doctor, doctor_id) is None:
@@ -309,6 +322,113 @@ class QueueRegistry:
             digest = _digest(actor, doctor_id, day, "change_schedule", iso)
             self._save(live, epoch, "change_schedule", iso, at, actor, request_id, digest, also)
             self._recalculate(doctor_id, day, "change_schedule")
+
+    def set_weekly_hours(self, doctor_id: str, weekday: int, hours: dict | None, actor: Actor,
+                         request_id: str) -> list[str]:
+        """Change one weekday's usual hours (None: not a working day). Dates that already have a
+        queue keep the hours they had; they are returned, to be changed one at a time."""
+        if hours is not None:
+            schedules.check_hours(**hours)
+        target = f"{doctor_id} weekday {weekday}"
+        with self._doctor_locks[doctor_id]:
+            self._require_lock()
+            try:
+                with self.sessions() as session:
+                    today = clock.today()
+                    days = [d for d in session.scalars(
+                        select(Queue.date).where(Queue.doctor_id == doctor_id, Queue.date >= today)
+                        .order_by(Queue.date)) if d.weekday() == weekday]
+                    listed = [d.isoformat() for d in days]
+                    if self._repeated(session, request_id, actor, "set_weekly_hours", target,
+                                      {"hours": hours}):
+                        return listed
+                    if session.get(Doctor, doctor_id) is None:
+                        raise NotFound("unknown doctor")
+                    if not self.lock.held_in(session):
+                        raise Unavailable("the database lock was lost; try again")
+                    old = session.get(ScheduleTemplate, (doctor_id, weekday))
+                    for day in days:                  # freeze what those dates have now
+                        if old is not None and session.get(ScheduleOverride, (doctor_id, day)) is None:
+                            session.add(ScheduleOverride(
+                                doctor_id=doctor_id, date=day, working=True,
+                                shift_start=old.shift_start, shift_end=old.shift_end,
+                                breaks=old.breaks))
+                    if hours is not None:
+                        session.merge(ScheduleTemplate(doctor_id=doctor_id, weekday=weekday,
+                                                       **hours))
+                    elif old is not None:
+                        session.delete(old)
+                    session.add(AdminAudit(at=clock.to_db(clock.now()), user_id=actor.user_id,
+                                           action="set_weekly_hours", target=target,
+                                           details={"hours": hours, "request_id": request_id}))
+                    try:
+                        self._commit(session)
+                    except SQLAlchemyError as exc:
+                        raise SaveFailed("could not confirm that the hours were saved") from exc
+                    return listed
+            except SQLAlchemyError as exc:
+                raise Unavailable("the database is unavailable") from exc
+
+    @staticmethod
+    def _repeated(session, request_id: str, actor: Actor, action: str, target: str,
+                  content: dict) -> bool:
+        """Was this administrative request already carried out? Refused if the id was used for
+        anything else."""
+        prior = session.scalar(select(AdminAudit).where(
+            AdminAudit.details["request_id"].astext == request_id))
+        if prior is None:
+            return False
+        if (prior.user_id, prior.action, prior.target) != (actor.user_id, action, target) or any(
+                prior.details.get(name) != value for name, value in content.items()):
+            raise RequestIdReused("this request id was used for something else")
+        return True
+
+    # ----- patient links -------------------------------------------------------------------
+
+    def locate(self, visit_id: str) -> tuple[str, date, int]:
+        """A visit's doctor, day and current link version."""
+        with self.sessions() as session:
+            found = session.execute(
+                select(Queue.doctor_id, Queue.date, VisitRow.link_version)
+                .join(VisitRow, VisitRow.queue_id == Queue.id)
+                .where(VisitRow.visit_id == visit_id)).first()
+        if found is None:
+            raise NotFound("no such visit")
+        return tuple(found)
+
+    def visit_for_link(self, link_hash: str, now) -> str | None:
+        """The visit whose current, unexpired link has this hash."""
+        with self.sessions() as session:
+            return session.scalar(select(VisitRow.visit_id).where(
+                VisitRow.link_hash == link_hash, VisitRow.link_expires_at > clock.to_db(now)))
+
+    def new_link(self, visit_id: str, actor: Actor, request_id: str) -> int:
+        """Replace a visit's link; the old one stops working. Returns the new version."""
+        doctor_id, day, _ = self.locate(visit_id)
+        with self._doctor_locks[doctor_id]:
+            self._require_lock()
+            try:
+                with self.sessions() as session:
+                    visit = session.get(VisitRow, visit_id, with_for_update=True)
+                    if self._repeated(session, request_id, actor, "new_link", visit_id, {}):
+                        return visit.link_version
+                    if day < clock.today():
+                        raise ActionRejected("that visit day is over")
+                    if not self.lock.held_in(session):
+                        raise Unavailable("the database lock was lost; try again")
+                    visit.link_version += 1
+                    visit.link_hash = self._link_hash(visit_id, visit.link_version)
+                    session.add(AdminAudit(at=clock.to_db(clock.now()), user_id=actor.user_id,
+                                           action="new_link", target=visit_id,
+                                           details={"request_id": request_id}))
+                    version = visit.link_version
+                    try:
+                        self._commit(session)
+                    except SQLAlchemyError as exc:
+                        raise SaveFailed("could not confirm that the link was saved") from exc
+                    return version
+            except SQLAlchemyError as exc:
+                raise Unavailable("the database is unavailable") from exc
 
     # ----- recalculation -------------------------------------------------------------------
 
@@ -410,38 +530,98 @@ class QueueRegistry:
 
     # ----- reading -------------------------------------------------------------------------
 
+    def _existing(self, doctor_id: str, day: date) -> LiveQueue | None:
+        """The live queue if anything has been saved for that day. Hold the doctor's lock."""
+        live = self._cache.get((doctor_id, day))
+        if live is not None:
+            return live
+        with self.sessions() as session:
+            if queue_store.queue_row(session, doctor_id, day) is None:
+                return None
+            return self._live(session, doctor_id, day)
+
     def peek(self, doctor_id: str, day: date):
         """A copy of the live queue (None if nothing has been saved for that day)."""
         with self._doctor_locks[doctor_id]:
             self._require_lock()
+            live = self._existing(doctor_id, day)
+            return None if live is None else copy.deepcopy(live.manager)
+
+    def view(self, doctor_id: str, day: date) -> dict:
+        """The queue as staff see it, from the live queue. Changes nothing."""
+        with self._doctor_locks[doctor_id]:
+            self._require_lock()
             with self.sessions() as session:
-                if (doctor_id, day) not in self._cache \
-                        and queue_store.queue_row(session, doctor_id, day) is None:
-                    return None
-                return copy.deepcopy(self._live(session, doctor_id, day).manager)
+                doctor = session.get(Doctor, doctor_id)
+                if doctor is None:
+                    raise NotFound("unknown doctor")
+                working = schedules.schedule_for(session, doctor_id, day) is not None
+                active = doctor.active
+                live = self._existing(doctor_id, day)
+                tokens = {} if live is None else dict(session.execute(
+                    select(VisitRow.visit_id, VisitRow.token_number)
+                    .where(VisitRow.queue_id == live.queue_id)).all())
+            result = {"doctor_id": doctor_id, "date": day, "working": working,
+                      "doctor_active": active, "doctor_status": None, "current_visit_id": None,
+                      "next_visit_id": None, "emergencies_pending": 0, "on_emergency": False,
+                      "visits": []}
+            if live is None:
+                return result
+            if live.broken:
+                raise Unavailable(f"this queue is out of use: {live.broken}")
+            now = clock.now()
+            at = max(now, live.last_time or now)
+            queue = copy.deepcopy(live.manager)
+            if day == now.date():
+                queue.advance_to(at)                     # due flags, on the copy only
+                result["doctor_status"] = queue.availability(at)
+                result["next_visit_id"] = queue.next_in_line(at)
+            ahead = queue_store.patients_ahead(queue, queue.waiting_visits(at),
+                                               max(at, queue.schedule.shift_start))
+            result.update(
+                current_visit_id=queue.current and queue.current.visit_id,
+                emergencies_pending=queue.emergencies_pending, on_emergency=queue.on_emergency)
+            result["visits"] = [{
+                "visit_id": v.visit_id, "token_number": tokens.get(v.visit_id),
+                "patient_type": v.patient_type,
+                "appointment_type": "Online" if v.online else "Walk-in", "booked_time": v.slot,
+                "arrived_at": v.arrival, "status": queue_store.status(v),
+                "no_show_flagged": v.no_show_flagged, "patients_ahead": ahead.get(v.visit_id)}
+                for v in sorted(queue.visits.values(), key=lambda v: v.sequence)]
+            return result
 
     def estimates(self, doctor_id: str, day: date) -> dict:
-        """The latest successful estimates and whether they can still be shown."""
+        """The latest successful estimates and whether they can still be shown. Only patients who
+        are waiting in the live queue now are listed, with the number ahead of them now."""
         empty = {"computed_at": None, "out_of_date": True, "missing_actions": False, "rows": []}
-        with self.sessions() as session:
-            queue = queue_store.queue_row(session, doctor_id, day)
-            if queue is None:
-                return empty
-            runs = select(PredictionRun).where(PredictionRun.queue_id == queue.id) \
-                .order_by(PredictionRun.id.desc()).limit(1)
-            latest = session.scalar(runs)
-            good = session.scalar(runs.where(PredictionRun.succeeded))
-            waiting_since = session.scalar(
-                select(QueueAction.at).where(
-                    QueueAction.queue_id == queue.id,
-                    QueueAction.seq > (good.action_seq if good else 0))
-                .order_by(QueueAction.seq).limit(1))
-            rows = [] if good is None else session.scalars(
-                select(Prediction).where(Prediction.run_id == good.id)
-                .order_by(Prediction.patients_ahead, Prediction.visit_id)).all()
-        cached = self._cache.get((doctor_id, day))
-        failed = bool(latest and not latest.succeeded) or bool(
-            cached and (cached.recalculation_failed or cached.broken))
+        with self._doctor_locks[doctor_id]:
+            self._require_lock()
+            with self.sessions() as session:
+                queue = queue_store.queue_row(session, doctor_id, day)
+                if queue is None:
+                    return empty
+                runs = select(PredictionRun).where(PredictionRun.queue_id == queue.id) \
+                    .order_by(PredictionRun.id.desc()).limit(1)
+                latest = session.scalar(runs)
+                good = session.scalar(runs.where(PredictionRun.succeeded))
+                waiting_since = session.scalar(
+                    select(QueueAction.at).where(
+                        QueueAction.queue_id == queue.id,
+                        QueueAction.seq > (good.action_seq if good else 0))
+                    .order_by(QueueAction.seq).limit(1))
+                rows = [] if good is None else session.scalars(
+                    select(Prediction).where(Prediction.run_id == good.id)).all()
+            live = self._existing(doctor_id, day)
+            ahead = {}
+            if live is not None and not live.broken:
+                now = clock.now()
+                at = max(now, live.last_time or now)
+                waiting = set(live.manager.waiting_visits(at))
+                ahead = queue_store.patients_ahead(
+                    live.manager, [r.visit_id for r in rows if r.visit_id in waiting],
+                    max(at, live.manager.schedule.shift_start))
+            failed = bool(latest and not latest.succeeded) or bool(
+                live and (live.recalculation_failed or live.broken))
         computed_at = None if good is None else clock.from_db(good.computed_at)
         return {
             "computed_at": computed_at,
@@ -452,10 +632,41 @@ class QueueRegistry:
                 "visit_id": r.visit_id, "method": r.method, "reason": r.reason,
                 "point_minutes": r.point_minutes, "interval_lower": r.interval_lower,
                 "interval_upper": r.interval_upper, "display_lower": r.display_lower,
-                "display_upper": r.display_upper, "patients_ahead": r.patients_ahead,
+                "display_upper": r.display_upper, "patients_ahead": ahead[r.visit_id],
                 "reference_time": clock.from_db(r.reference_time),
                 "start_from": clock.from_db(r.start_from),
-                "start_to": clock.from_db(r.start_to)} for r in rows]}
+                "start_to": clock.from_db(r.start_to)}
+                for r in sorted((r for r in rows if r.visit_id in ahead),
+                                key=lambda r: (ahead[r.visit_id], r.visit_id))]}
+
+    def patient_view(self, visit_id: str) -> dict:
+        """What a patient may see about their own visit, and nothing else."""
+        doctor_id, day, _ = self.locate(visit_id)
+        with self._doctor_locks[doctor_id]:
+            self._require_lock()
+            live = self._existing(doctor_id, day)
+            if live is None or live.broken:
+                raise Unavailable("this queue is out of use")
+            visit = live.manager.visits[visit_id]
+            with self.sessions() as session:
+                token = session.get(VisitRow, visit_id).token_number
+            now = clock.now()
+            at = max(now, live.last_time or now)
+            state = queue_store.status(visit)
+            ahead = None
+            if state == "waiting":
+                ahead = queue_store.patients_ahead(
+                    live.manager, [visit_id],
+                    max(at, live.manager.schedule.shift_start))[visit_id]
+            estimates = self.estimates(doctor_id, day)
+        row = next((r for r in estimates["rows"] if r["visit_id"] == visit_id), None)
+        shown = None
+        if row is not None and not estimates["out_of_date"] and row["start_from"] is not None:
+            shown = {"from": f"{row['start_from']:%H:%M}", "to": f"{row['start_to']:%H:%M}"}
+        return {"token_number": token, "status": state, "booked_time": visit.slot,
+                "waiting_range": shown, "patients_ahead": ahead,
+                "last_updated": estimates["computed_at"],
+                "rough_estimate": shown is not None and row["method"] == "rule_based"}
 
 
 def _digest(actor: Actor, doctor_id: str, day: date, action: str, args: dict) -> str:

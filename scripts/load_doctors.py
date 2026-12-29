@@ -19,7 +19,7 @@ def main() -> None:
     with make_sessions(make_engine(url)).begin() as session:
         count = schedules.load_doctors(session, ROOT / "data" / "synthetic",
                                        load_config(settings.DATA_CONFIG))
-    print(f"{count} doctors loaded into {url.database}")
+    print(f"{count} doctors added to {url.database}; any already there were left unchanged")
 
 
 if __name__ == "__main__":

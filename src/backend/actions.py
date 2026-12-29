@@ -17,6 +17,10 @@ class ActionRejected(Exception):
     """An action that cannot happen now; the message is safe to show staff."""
 
 
+class StaleNextPatient(ActionRejected):
+    """The patient the staff member saw as next is no longer next."""
+
+
 def make_schedule(shift_start: str, shift_end: str, breaks: list) -> Schedule:
     return Schedule(shift_start=clock.from_text(shift_start), shift_end=clock.from_text(shift_end),
                     breaks=[(clock.from_text(a), clock.from_text(b)) for a, b in breaks])
@@ -25,7 +29,7 @@ def make_schedule(shift_start: str, shift_end: str, breaks: list) -> Schedule:
 def _call_next(queue: QueueManager, args: dict, at: datetime, role: str) -> None:
     expected = queue.next_in_line(at)
     if expected is None or expected != args["visit_id"]:
-        raise ActionRejected("the next patient has changed; refresh the queue and try again")
+        raise StaleNextPatient("the next patient has changed; refresh the queue and try again")
     queue.start_consultation(expected, at, actor=role)
 
 

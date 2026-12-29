@@ -12,3 +12,20 @@ booking:
   last_slot: "15:30"
   slot_minutes: 5
   walk_in_close: "15:30"            # walk-ins may register before the shift on a working day
+  max_days_ahead: 14                # a booking may be at most this many days after today
+
+# The server always listens on 127.0.0.1 only; hosting is not decided.
+server:
+  port: 8000
+
+sessions:
+  idle_minutes: 30
+  max_hours: 12
+  cookie_secure: false              # this computer only, over http; must be true behind HTTPS
+
+logins:
+  max_failures: 5                   # wrong passwords within window_minutes lock the account
+  window_minutes: 15
+  lock_minutes: 15
+  address_max_failures: 20          # failures from one address within window_minutes
+  password_min_length: 12

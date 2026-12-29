@@ -24,6 +24,12 @@ def config() -> dict:
     return load_config(CONFIG)
 
 
+def link_secret() -> str | None:
+    """PATIENT_LINK_SECRET from .env (checked by patient_link.check_secret; never shown)."""
+    load_dotenv(ROOT / ".env")
+    return os.environ.get("PATIENT_LINK_SECRET")
+
+
 def database_url(name_variable: str = "DB_NAME") -> URL:
     """The URL of the database named by `name_variable` in .env (its password is never shown)."""
     load_dotenv(ROOT / ".env")

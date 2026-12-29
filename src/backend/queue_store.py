@@ -84,6 +84,18 @@ def event_rows(action_id: int, events: list[dict]) -> list[QueueEvent]:
                        reason=event.get("reason")) for event in events]
 
 
+def status(visit) -> str:
+    if visit.cancelled:
+        return "cancelled"
+    if visit.no_show_confirmed:
+        return "no_show"
+    if visit.end is not None:
+        return "seen"
+    if visit.start is not None:
+        return "in_consultation"
+    return "booked" if visit.arrival is None else "waiting"
+
+
 def patients_ahead(manager: QueueManager, visit_ids: list[str], at: datetime) -> dict[str, int]:
     """From the queue as it really is now (on a copy: snapshot() moves the clock)."""
     queue = copy.deepcopy(manager)

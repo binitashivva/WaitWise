@@ -29,6 +29,8 @@ def check_action(action: str, args: dict, queue: QueueManager, day: date, now: d
         if now > at_clock(day, booking["walk_in_close"]):
             raise ActionRejected(f"walk-in registration closed at {booking['walk_in_close']}")
     else:
+        if (day - now.date()).days > booking["max_days_ahead"]:
+            raise ActionRejected(f"bookings open {booking['max_days_ahead']} days ahead")
         _check_slot(clock.from_text(args["slot"]), queue, day, now, booking)
 
 
