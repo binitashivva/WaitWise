@@ -1,0 +1,14 @@
+# Backend settings (Phase 3B). Secrets and the database login are in .env, never here.
+timezone: Asia/Kolkata              # the hospital's time zone; the server stamps every action
+
+refresh:
+  interval_seconds: 60              # recalculate today's queues this often
+  stale_after_seconds: 180          # estimates older than this are out of date
+  action_grace_seconds: 5           # ... as are those a newer action has waited this long on
+
+# Limits on new bookings and walk-ins (synthetic data only; confirm with the hospital).
+booking:
+  first_slot: "09:00"
+  last_slot: "15:30"
+  slot_minutes: 5
+  walk_in_close: "15:30"            # walk-ins may register before the shift on a working day
