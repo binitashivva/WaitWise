@@ -3,7 +3,7 @@ import { useAuth } from "../auth/AuthContext";
 import * as api from "../api/endpoints";
 import { usePolledQuery } from "../hooks/usePolledQuery";
 import { usePredictions } from "../hooks/usePredictions";
-import { useAction } from "../hooks/useAction";
+import { useAction, type ActionState } from "../hooks/useAction";
 import { useConnectionLost } from "../hooks/useNetworkStatus";
 import { Banner } from "../components/Banner";
 import { ConfirmDialog } from "../components/ConfirmDialog";
@@ -13,7 +13,8 @@ import { TopBar } from "../components/TopBar";
 import { PATIENT_TYPE_OPTIONS, toPatientType, type PatientTypeOption } from "../lib/patientType";
 import type { Doctor } from "../api/types";
 
-type Pending = { kind: "cancel" | "confirm-no-show"; visitId: string } | null;
+type Pending = { kind: "cancel" | "confirm-no-show"; visitId: string; tokenNumber: number } | null;
+type LinkAction = "register" | "book" | "replace" | null;
 
 export function ReceptionScreen() {
   const { today, setToday } = useAuth();
@@ -45,11 +46,17 @@ export function ReceptionScreen() {
   const [slot, setSlot] = useState("");
   const [pending, setPending] = useState<Pending>(null);
 
-  const register = useAction((requestId: string) =>
-    api.registerWalkIn(activeDoctorId, toPatientType(patientType), requestId),
+  const refreshAfterAction = () => {
+    queueQuery.refetchNow();
+    predictions.refetchNow();
+  };
+
+  const register = useAction((requestId: string, doctorId: string, patientType: PatientTypeOption | "") =>
+    api.registerWalkIn(doctorId, toPatientType(patientType), requestId),
   );
-  const book = useAction((requestId: string) =>
-    api.bookOnline(activeDoctorId, toPatientType(patientType), slot, requestId),
+  const book = useAction(
+    (requestId: string, doctorId: string, patientType: PatientTypeOption | "", slot: string) =>
+      api.bookOnline(doctorId, toPatientType(patientType), slot, requestId),
   );
   const cancel = useAction((requestId: string, visitId: string) => api.cancelVisit(visitId, requestId));
   const arrive = useAction((requestId: string, visitId: string) => api.markArrived(visitId, requestId));
@@ -61,38 +68,107 @@ export function ReceptionScreen() {
   );
   const replaceLink = useAction((requestId: string, visitId: string) => api.replaceLink(visitId, requestId));
 
+  // Which of register/book/replace started most recently -- the link box shows only its
+  // result, and disappears the instant any one of them starts, even before it resolves.
+  const [linkAction, setLinkAction] = useState<LinkAction>(null);
+  const [replaceToken, setReplaceToken] = useState<number | null>(null);
+
   const refetchStatuses = [
     cancel.state.status,
     arrive.state.status,
     confirmNoShow.state.status,
     restoreNoShow.state.status,
+    register.state.status,
+    book.state.status,
+    replaceLink.state.status,
   ];
   useEffect(() => {
-    if (refetchStatuses.some((s) => s === "done")) {
-      queueQuery.refetchNow();
-      predictions.refetchNow();
-    }
+    if (refetchStatuses.some((s) => s === "done" || s === "failed")) refreshAfterAction();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, refetchStatuses);
 
-  const canRegister = Boolean(doctor?.active && queue?.working);
+  const doctorActive = Boolean(doctor?.active);
+  const canRegisterWalkIn = Boolean(doctorActive && queue?.working);
+  const canBook = doctorActive;
 
   const linkResult =
-    register.state.status === "done"
-      ? register.state.result
-      : replaceLink.state.status === "done"
-        ? replaceLink.state.result
-        : book.state.status === "done"
-          ? book.state.result
+    linkAction === "register" && register.state.status === "done"
+      ? { tokenNumber: register.state.result.token_number, patientLink: register.state.result.patient_link }
+      : linkAction === "book" && book.state.status === "done"
+        ? { tokenNumber: book.state.result.token_number, patientLink: book.state.result.patient_link }
+        : linkAction === "replace" && replaceLink.state.status === "done"
+          ? { tokenNumber: replaceToken ?? undefined, patientLink: replaceLink.state.result.patient_link }
           : null;
 
+  function startRegister() {
+    setLinkAction("register");
+    register.start(activeDoctorId, activeDoctorId, patientType);
+  }
+
+  function startBook() {
+    setLinkAction("book");
+    book.start(activeDoctorId, activeDoctorId, patientType, slot);
+  }
+
+  function startReplace(visitId: string, tokenNumber: number) {
+    setLinkAction("replace");
+    setReplaceToken(tokenNumber);
+    replaceLink.start(`token ${tokenNumber}`, visitId);
+  }
+
   function closeLink() {
+    setLinkAction(null);
     register.reset();
     replaceLink.reset();
     book.reset();
     setPatientType("");
     setSlot("");
-    queueQuery.refetchNow();
+    refreshAfterAction();
+  }
+
+  // Changing the doctor makes the box (and whichever action produced it) stale.
+  useEffect(() => {
+    setLinkAction(null);
+    register.reset();
+    book.reset();
+    replaceLink.reset();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeDoctorId]);
+
+  const currentVisit = queue?.visits.find((v) => v.visit_id === queue.current_visit_id);
+  const statusBadge = currentVisit ? `with token ${currentVisit.token_number}` : queue?.doctor_status;
+
+  function renderActionBanner(
+    action: { state: ActionState; tryAgain: () => void; dismiss: () => void },
+    key: string,
+  ) {
+    if (action.state.status === "failed") {
+      return (
+        <Banner key={key} kind="error">
+          {action.state.label}: {action.state.error.message}
+        </Banner>
+      );
+    }
+    if (action.state.status === "unknown") {
+      return (
+        <Banner key={key} kind="warning">
+          {action.state.label}: not confirmed yet — the connection dropped.{" "}
+          <button type="button" onClick={action.tryAgain}>
+            Try again
+          </button>{" "}
+          <button
+            type="button"
+            onClick={() => {
+              action.dismiss();
+              refreshAfterAction();
+            }}
+          >
+            Dismiss (check the queue first)
+          </button>
+        </Banner>
+      );
+    }
+    return null;
   }
 
   return (
@@ -104,8 +180,8 @@ export function ReceptionScreen() {
 
       {linkResult && (
         <LinkDisplay
-          tokenNumber={(linkResult as { token_number?: number }).token_number}
-          patientLink={linkResult.patient_link}
+          tokenNumber={linkResult.tokenNumber}
+          patientLink={linkResult.patientLink}
           onClose={closeLink}
         />
       )}
@@ -123,9 +199,13 @@ export function ReceptionScreen() {
 
       <section className="panel">
         <h2>Register or book a patient</h2>
-        {!canRegister && (
+        {!doctorActive && (
+          <Banner kind="info">This doctor is inactive and cannot take new patients.</Banner>
+        )}
+        {doctorActive && !canRegisterWalkIn && (
           <Banner kind="info">
-            This doctor is not taking new patients right now (inactive or not working today).
+            Walk-ins cannot register: this doctor is not working today. Bookings for another day
+            are still allowed.
           </Banner>
         )}
         <label>
@@ -148,10 +228,10 @@ export function ReceptionScreen() {
           <button
             type="button"
             className="primary"
-            disabled={!canRegister || !patientType || register.isPending}
-            onClick={() => register.start()}
+            disabled={!canRegisterWalkIn || !patientType || register.isPending || connectionLost}
+            onClick={startRegister}
           >
-            {register.isPending ? "Registering…" : "Register walk-in"}
+            {register.isPending ? "Working…" : "Register walk-in"}
           </button>
         </div>
         <label>
@@ -166,32 +246,20 @@ export function ReceptionScreen() {
         <div className="form-row">
           <button
             type="button"
-            disabled={!canRegister || !patientType || !slot || book.isPending}
-            onClick={() => book.start()}
+            disabled={!canBook || !patientType || !slot || book.isPending || connectionLost}
+            onClick={startBook}
           >
-            {book.isPending ? "Booking…" : "Book online slot"}
+            {book.isPending ? "Working…" : "Book online slot"}
           </button>
         </div>
-        {[register, book].map((action, i) =>
-          action.state.status === "failed" ? (
-            <Banner key={i} kind="error">
-              {action.state.error.message}
-            </Banner>
-          ) : action.state.status === "unknown" ? (
-            <Banner key={i} kind="warning">
-              Not confirmed yet — the connection dropped.{" "}
-              <button type="button" onClick={action.tryAgain}>
-                Try again
-              </button>
-            </Banner>
-          ) : null,
-        )}
+        {renderActionBanner(register, "register")}
+        {renderActionBanner(book, "book")}
       </section>
 
       {queue && (
         <section className="panel">
           <h2>
-            Today's queue {queue.doctor_status && <span className="tag">{queue.doctor_status}</span>}
+            Today's queue {statusBadge && <span className="tag">{statusBadge}</span>}
           </h2>
           <QueueTable
             visits={queue.visits}
@@ -204,37 +272,60 @@ export function ReceptionScreen() {
             renderActions={(visit) => (
               <div className="row-actions">
                 {visit.status === "booked" && (
-                  <button type="button" onClick={() => arrive.start(visit.visit_id)}>
-                    Mark arrived
+                  <button
+                    type="button"
+                    disabled={connectionLost || arrive.isPending}
+                    onClick={() => arrive.start(`token ${visit.token_number}`, visit.visit_id)}
+                  >
+                    {arrive.isPending ? "Working…" : "Mark arrived"}
                   </button>
                 )}
                 {(visit.status === "booked" || visit.status === "waiting") && (
                   <button
                     type="button"
-                    onClick={() => setPending({ kind: "cancel", visitId: visit.visit_id })}
+                    disabled={connectionLost}
+                    onClick={() => setPending({
+                      kind: "cancel", visitId: visit.visit_id, tokenNumber: visit.token_number,
+                    })}
                   >
                     Cancel
                   </button>
                 )}
                 {visit.no_show_flagged && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => setPending({ kind: "confirm-no-show", visitId: visit.visit_id })}
-                    >
-                      Confirm no-show
-                    </button>
-                    <button type="button" onClick={() => restoreNoShow.start(visit.visit_id)}>
-                      Restore
-                    </button>
-                  </>
+                  <button
+                    type="button"
+                    disabled={connectionLost}
+                    onClick={() => setPending({
+                      kind: "confirm-no-show", visitId: visit.visit_id, tokenNumber: visit.token_number,
+                    })}
+                  >
+                    Confirm no-show
+                  </button>
                 )}
-                <button type="button" onClick={() => replaceLink.start(visit.visit_id)}>
-                  Replace link
+                {visit.status === "no_show" && (
+                  <button
+                    type="button"
+                    disabled={connectionLost || restoreNoShow.isPending}
+                    onClick={() => restoreNoShow.start(`token ${visit.token_number}`, visit.visit_id)}
+                  >
+                    {restoreNoShow.isPending ? "Working…" : "Restore"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={connectionLost || replaceLink.isPending}
+                  onClick={() => startReplace(visit.visit_id, visit.token_number)}
+                >
+                  {replaceLink.isPending ? "Working…" : "Replace link"}
                 </button>
               </div>
             )}
           />
+          {renderActionBanner(arrive, "arrive")}
+          {renderActionBanner(cancel, "cancel")}
+          {renderActionBanner(confirmNoShow, "confirm-no-show")}
+          {renderActionBanner(restoreNoShow, "restore")}
+          {renderActionBanner(replaceLink, "replace")}
         </section>
       )}
 
@@ -248,10 +339,12 @@ export function ReceptionScreen() {
           }
           confirmLabel={pending.kind === "cancel" ? "Cancel visit" : "Confirm no-show"}
           busy={cancel.isPending || confirmNoShow.isPending}
+          confirmDisabled={connectionLost}
           onCancel={() => setPending(null)}
           onConfirm={() => {
-            if (pending.kind === "cancel") cancel.start(pending.visitId);
-            else confirmNoShow.start(pending.visitId);
+            const label = `token ${pending.tokenNumber}`;
+            if (pending.kind === "cancel") cancel.start(label, pending.visitId);
+            else confirmNoShow.start(label, pending.visitId);
             setPending(null);
           }}
         />

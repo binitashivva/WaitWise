@@ -1,8 +1,12 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { test, expect } from "@playwright/test";
 import { signIn, advanceClockTo, advanceClockBy, jumpClockTo, DEMO_DAY_SAFE_MOMENT } from "./helpers";
 
-// Saved outside the repository, as requested -- this path is this machine's session scratchpad.
-const OUT_DIR = "C:/Users/shivv/AppData/Local/Temp/claude/s/271244343792/scratchpad/screenshots";
+// Overridable so a one-off run (or CI) can point elsewhere; the default is a git-ignored
+// folder inside the repo, so a plain checkout always has somewhere to write.
+const here = path.dirname(fileURLToPath(import.meta.url));
+const OUT_DIR = process.env.WAITWISE_SCREENSHOT_DIR ?? path.join(here, "screenshots");
 
 test.describe.configure({ mode: "serial" });
 
@@ -69,6 +73,22 @@ test("screenshot: a new patient's token and link", async ({ page }) => {
   await page.screenshot({ path: `${OUT_DIR}/6-new-patient-link.png`, fullPage: true });
 });
 
+test("screenshot: the link box after registering, then booking, another patient", async ({ page }) => {
+  await signIn(page, "Reception");
+  await expect(page.getByRole("heading", { level: 1, name: "Reception" })).toBeVisible();
+
+  await page.getByLabel(/patient type/i).selectOption("New");
+  await page.getByRole("button", { name: /register walk-in/i }).click();
+  await expect(page.getByRole("button", { name: /copy link/i })).toBeVisible();
+
+  // Book a second patient without closing the first box: only the latest action's result (this
+  // booking, not the earlier registration) should be showing.
+  await page.getByLabel(/booking slot/i).fill("2026-12-28T14:30");
+  await page.getByRole("button", { name: /book online slot/i }).click();
+  await expect(page.getByRole("button", { name: /copy link/i })).toBeVisible();
+  await page.screenshot({ path: `${OUT_DIR}/11-link-box-latest-only.png`, fullPage: true });
+});
+
 test("screenshot: a flagged no-show", async ({ page, request }) => {
   await signIn(page, "Reception");
   await expect(page.getByRole("heading", { level: 1, name: "Reception" })).toBeVisible();
@@ -94,6 +114,22 @@ test("screenshot: a flagged no-show", async ({ page, request }) => {
   await page.screenshot({ path: `${OUT_DIR}/7-no-show.png`, fullPage: true });
 });
 
+test("screenshot: a confirmed no-show with Restore", async ({ page }) => {
+  await signIn(page, "Reception");
+  await expect(page.getByRole("heading", { level: 1, name: "Reception" })).toBeVisible();
+  await page.getByRole("combobox").first().selectOption("D-CAR-02");
+
+  const confirmButton = page.getByRole("button", { name: /confirm no-show/i });
+  await expect(confirmButton).toBeVisible({ timeout: 10_000 });
+  await confirmButton.click();
+  await expect(page.getByRole("alertdialog")).toBeVisible();
+  await page.getByRole("alertdialog").getByRole("button", { name: /confirm no-show/i }).click();
+  await expect(page.getByRole("alertdialog")).toBeHidden();
+
+  await expect(page.getByRole("button", { name: /^restore$/i })).toBeVisible({ timeout: 10_000 });
+  await page.screenshot({ path: `${OUT_DIR}/13-no-show-restore.png`, fullPage: true });
+});
+
 test("screenshot: a pending emergency", async ({ page }) => {
   await signIn(page, "Nurse");
   await expect(page.getByRole("heading", { level: 1, name: "Nurse" })).toBeVisible();
@@ -105,7 +141,7 @@ test("screenshot: a pending emergency", async ({ page }) => {
   // the full-day spec that runs after this file.
   await page.getByRole("combobox").selectOption("D-CAR-02");
   await page.getByRole("button", { name: /report emergency/i }).click();
-  await expect(page.getByText(/emergency\(ies\) pending/i)).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText(/1 emergency waiting/i)).toBeVisible({ timeout: 10_000 });
   await page.screenshot({ path: `${OUT_DIR}/8-pending-emergency.png`, fullPage: true });
 
   // A pending emergency blocks "call next" for everyone, by design (CLAUDE.md's queue rules) --
@@ -118,6 +154,25 @@ test("screenshot: a pending emergency", async ({ page }) => {
   await finishEmergency.click();
   await page.getByRole("alertdialog").getByRole("button", { name: /^finish emergency$/i }).click();
   await expect(page.getByText(/on emergency/i)).toBeHidden({ timeout: 10_000 });
+});
+
+test("screenshot: an unavailable doctor with Mark available", async ({ page }) => {
+  await signIn(page, "Nurse");
+  await expect(page.getByRole("heading", { level: 1, name: "Nurse" })).toBeVisible();
+
+  // D-CAR-02 again, not D-CAR-01: marking a doctor unavailable is an action, which (like any
+  // action) pins that doctor's queue to this moment from now on.
+  await page.getByRole("combobox").selectOption("D-CAR-02");
+  await page.getByRole("button", { name: /mark unavailable/i }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: /mark unavailable/i }).click();
+  await expect(page.getByRole("alertdialog")).toBeHidden();
+  await expect(page.getByRole("button", { name: /mark available/i })).toBeVisible({ timeout: 10_000 });
+  await page.screenshot({ path: `${OUT_DIR}/12-unavailable.png`, fullPage: true });
+
+  // Leave the doctor available again for anything that reuses D-CAR-02 later.
+  await page.getByRole("button", { name: /mark available/i }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: /mark available/i }).click();
+  await expect(page.getByRole("button", { name: /mark unavailable/i })).toBeVisible({ timeout: 10_000 });
 });
 
 test("screenshot: an out-of-date estimate", async ({ page, request }) => {

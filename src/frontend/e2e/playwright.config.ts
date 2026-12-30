@@ -4,7 +4,9 @@ import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "../../..");
-const python = path.join(repoRoot, ".venv", "Scripts", "python.exe");
+const python = process.platform === "win32"
+  ? path.join(repoRoot, ".venv", "Scripts", "python.exe")
+  : path.join(repoRoot, ".venv", "bin", "python");
 const e2eServer = path.join(repoRoot, "tests", "e2e_server.py");
 const PORT = 8100;
 const BASE_URL = `http://127.0.0.1:${PORT}`;

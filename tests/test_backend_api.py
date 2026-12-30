@@ -671,6 +671,14 @@ def test_the_patient_page_placeholder_needs_no_login_and_never_echoes_the_code(a
     assert "some-code-value" not in response.text
 
 
+def test_a_nul_byte_in_the_app_path_is_refused_cleanly(api):
+    # %00 is how a real client would send a NUL byte in a path segment; the frontend's SPA
+    # fallback route must not crash resolving it into a filesystem path.
+    response = api.browser().get("/app/%00")
+    assert response.status_code == 404
+    assert "\x00" not in response.text
+
+
 def test_pages_carry_a_strict_content_security_policy(api):
     for path in ("/", "/patient/x"):
         response = api.browser().get(path, follow_redirects=False)

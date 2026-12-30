@@ -6,10 +6,13 @@ interface LinkDisplayProps {
   onClose: () => void;
 }
 
-/** Shown right after registering or booking, and after replacing a link. */
+/** Shown right after registering or booking, and after replacing a link. `patientLink` is the
+ * server's own data endpoint (`/p/{code}`); staff are shown and given `/patient/{code}` instead
+ * -- the same code, at the page meant for a person to open, not the read-only JSON endpoint. */
 export function LinkDisplay({ tokenNumber, patientLink, onClose }: LinkDisplayProps) {
   const [copied, setCopied] = useState(false);
-  const fullUrl = `${window.location.origin}${patientLink}`;
+  const code = patientLink.replace(/^\/p\//, "");
+  const fullUrl = `${window.location.origin}/patient/${code}`;
 
   async function copy() {
     try {
@@ -25,7 +28,7 @@ export function LinkDisplay({ tokenNumber, patientLink, onClose }: LinkDisplayPr
     <div className="link-display">
       {tokenNumber != null && (
         <p>
-          Token number: <strong>{tokenNumber}</strong>
+          Token number: <strong data-testid="link-token-number">{tokenNumber}</strong>
         </p>
       )}
       <p className="link-display-url">{fullUrl}</p>

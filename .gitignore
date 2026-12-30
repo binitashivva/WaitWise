@@ -20,3 +20,4 @@ src/frontend/.vite/
 src/frontend/test-results/
 src/frontend/playwright-report/
 src/frontend/*.tsbuildinfo
+src/frontend/e2e/screenshots/

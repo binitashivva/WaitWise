@@ -53,24 +53,36 @@ export function CareScreen() {
   const [pending, setPending] = useState<Pending>(null);
   const [outOfOrderReason, setOutOfOrderReason] = useState("");
 
-  const callNext = useAction((requestId: string, visitId: string) =>
-    api.callNext(activeDoctorId, { visit_id: visitId }, requestId),
+  const callNext = useAction((requestId: string, doctorId: string, visitId: string) =>
+    api.callNext(doctorId, { visit_id: visitId }, requestId),
   );
-  const callOutOfOrder = useAction((requestId: string, visitId: string, reason: string) =>
-    api.callOutOfOrder(activeDoctorId, { visit_id: visitId, reason }, requestId),
+  const callOutOfOrder = useAction(
+    (requestId: string, doctorId: string, visitId: string, reason: string) =>
+      api.callOutOfOrder(doctorId, { visit_id: visitId, reason }, requestId),
   );
-  const finish = useAction((requestId: string, visitId: string) =>
-    api.finishConsultation(activeDoctorId, { visit_id: visitId }, requestId),
+  const finish = useAction((requestId: string, doctorId: string, visitId: string) =>
+    api.finishConsultation(doctorId, { visit_id: visitId }, requestId),
   );
-  const reportEmergency = useAction((requestId: string) => api.reportEmergency(activeDoctorId, {}, requestId));
-  const startEmergency = useAction((requestId: string) => api.startEmergency(activeDoctorId, {}, requestId));
-  const finishEmergency = useAction((requestId: string) => api.finishEmergency(activeDoctorId, {}, requestId));
-  const reportUnavailable = useAction((requestId: string) =>
-    api.reportUnavailable(activeDoctorId, {}, requestId),
+  const reportEmergency = useAction((requestId: string, doctorId: string) =>
+    api.reportEmergency(doctorId, {}, requestId),
   );
-  const reportAvailable = useAction((requestId: string) =>
-    api.reportAvailable(activeDoctorId, {}, requestId),
+  const startEmergency = useAction((requestId: string, doctorId: string) =>
+    api.startEmergency(doctorId, {}, requestId),
   );
+  const finishEmergency = useAction((requestId: string, doctorId: string) =>
+    api.finishEmergency(doctorId, {}, requestId),
+  );
+  const reportUnavailable = useAction((requestId: string, doctorId: string) =>
+    api.reportUnavailable(doctorId, {}, requestId),
+  );
+  const reportAvailable = useAction((requestId: string, doctorId: string) =>
+    api.reportAvailable(doctorId, {}, requestId),
+  );
+
+  function tokenLabel(visitId: string): string {
+    const visit = queue?.visits.find((v) => v.visit_id === visitId);
+    return visit ? `token ${visit.token_number}` : visitId;
+  }
 
   const statuses = [
     callNext.state.status,
@@ -83,15 +95,27 @@ export function CareScreen() {
     reportAvailable.state.status,
   ];
   useEffect(() => {
-    if (statuses.some((s) => s === "done")) {
+    if (statuses.some((s) => s === "done" || s === "failed")) {
       queueQuery.refetchNow();
       predictions.refetchNow();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, statuses);
 
-  const doctorPresent = queue?.doctor_status !== "away" && queue?.doctor_active;
-  const canStartEmergency = Boolean(doctorPresent && queue && queue.emergencies_pending > 0 && !queue.on_emergency);
+  // The server never reports "away": a doctor is present unless off shift or marked
+  // unavailable (a break or an emergency do not make the doctor absent).
+  const doctorPresent = Boolean(
+    queue?.doctor_active &&
+      queue?.doctor_status !== "Unavailable" &&
+      queue?.doctor_status !== "Off shift",
+  );
+  const blockedByConsultation = Boolean(
+    queue && queue.emergencies_pending > 0 && !queue.on_emergency && queue.current_visit_id,
+  );
+  const canStartEmergency = Boolean(
+    doctorPresent && queue && queue.emergencies_pending > 0 && !queue.on_emergency &&
+      !queue.current_visit_id,
+  );
   const canCall = Boolean(doctorPresent && queue && !queue.current_visit_id && !queue.on_emergency);
   const waitingVisits = (queue?.visits ?? []).filter((v) => v.status === "waiting");
 
@@ -102,7 +126,16 @@ export function CareScreen() {
   const nextVisit = queue?.visits.find((v) => v.visit_id === queue.next_visit_id);
   const nextLabel = queue?.next_visit_id
     ? `Next: token ${nextVisit?.token_number ?? queue.next_visit_id}`
-    : "Next: not decided yet";
+    : queue?.current_visit_id
+      ? "Next: decided after this consultation"
+      : queue && queue.emergencies_pending > 0 && !queue.on_emergency
+        ? "Next: emergency first"
+        : "Next: not decided yet";
+  const emergencyLabel = queue && queue.emergencies_pending > 0
+    ? `${queue.emergencies_pending} ${queue.emergencies_pending === 1 ? "emergency" : "emergencies"} waiting`
+    : null;
+
+  const actionsDisabled = connectionLost;
 
   return (
     <div className="screen">
@@ -134,31 +167,50 @@ export function CareScreen() {
           <h2>
             {doctorStatusLabel}
             {queue.on_emergency && <span className="tag tag-emergency">on emergency</span>}
-            {queue.emergencies_pending > 0 && (
-              <span className="tag tag-emergency">{queue.emergencies_pending} emergency(ies) pending</span>
-            )}
+            {emergencyLabel && <span className="tag tag-emergency">{emergencyLabel}</span>}
           </h2>
           <p className="next-indicator">{nextLabel}</p>
           <div className="row-actions">
-            {queue.doctor_status !== "away" ? (
-              <button type="button" onClick={() => setPending({ kind: "unavailable" })}>
+            {queue.doctor_status !== "Unavailable" ? (
+              <button
+                type="button"
+                disabled={actionsDisabled}
+                onClick={() => setPending({ kind: "unavailable" })}
+              >
                 Mark unavailable
               </button>
             ) : (
-              <button type="button" onClick={() => setPending({ kind: "available" })}>
+              <button
+                type="button"
+                disabled={actionsDisabled}
+                onClick={() => setPending({ kind: "available" })}
+              >
                 Mark available
               </button>
             )}
-            <button type="button" onClick={() => reportEmergency.start()}>
-              Report emergency
+            <button
+              type="button"
+              disabled={actionsDisabled || reportEmergency.isPending}
+              onClick={() => reportEmergency.start(activeDoctorId, activeDoctorId)}
+            >
+              {reportEmergency.isPending ? "Working…" : "Report emergency"}
             </button>
             {canStartEmergency && (
-              <button type="button" onClick={() => setPending({ kind: "start-emergency" })}>
+              <button
+                type="button"
+                disabled={actionsDisabled}
+                onClick={() => setPending({ kind: "start-emergency" })}
+              >
                 Start emergency
               </button>
             )}
+            {blockedByConsultation && <span className="hint">Finish the current consultation first</span>}
             {queue.on_emergency && (
-              <button type="button" onClick={() => setPending({ kind: "finish-emergency" })}>
+              <button
+                type="button"
+                disabled={actionsDisabled}
+                onClick={() => setPending({ kind: "finish-emergency" })}
+              >
                 Finish emergency
               </button>
             )}
@@ -170,6 +222,7 @@ export function CareScreen() {
                 <button
                   type="button"
                   className="primary"
+                  disabled={actionsDisabled}
                   onClick={() => setPending({ kind: "call-next", visitId: queue.next_visit_id! })}
                 >
                   Call next (token{" "}
@@ -194,6 +247,7 @@ export function CareScreen() {
                   <button
                     type="button"
                     className="primary"
+                    disabled={actionsDisabled}
                     onClick={() => setPending({ kind: "finish", visitId: visit.visit_id })}
                   >
                     Finish consultation
@@ -204,6 +258,7 @@ export function CareScreen() {
                   canCall && (
                     <button
                       type="button"
+                      disabled={actionsDisabled}
                       onClick={() => {
                         setOutOfOrderReason("");
                         setPending({ kind: "call-next", visitId: visit.visit_id });
@@ -224,9 +279,10 @@ export function CareScreen() {
           message="This is the next patient in line."
           confirmLabel="Call"
           busy={callNext.isPending}
+          confirmDisabled={connectionLost}
           onCancel={() => setPending(null)}
           onConfirm={() => {
-            callNext.start(pending.visitId);
+            callNext.start(tokenLabel(pending.visitId), activeDoctorId, pending.visitId);
             setPending(null);
           }}
         />
@@ -248,9 +304,12 @@ export function CareScreen() {
               <button
                 type="button"
                 className="danger"
-                disabled={!outOfOrderReason.trim() || callOutOfOrder.isPending}
+                disabled={!outOfOrderReason.trim() || callOutOfOrder.isPending || connectionLost}
                 onClick={() => {
-                  callOutOfOrder.start(pending.visitId, outOfOrderReason.trim());
+                  callOutOfOrder.start(
+                    tokenLabel(pending.visitId), activeDoctorId, pending.visitId,
+                    outOfOrderReason.trim(),
+                  );
                   setPending(null);
                 }}
               >
@@ -267,9 +326,10 @@ export function CareScreen() {
           message="The patient's visit will be marked as seen."
           confirmLabel="Finish"
           busy={finish.isPending}
+          confirmDisabled={connectionLost}
           onCancel={() => setPending(null)}
           onConfirm={() => {
-            finish.start(pending.visitId);
+            finish.start(tokenLabel(pending.visitId), activeDoctorId, pending.visitId);
             setPending(null);
           }}
         />
@@ -278,12 +338,13 @@ export function CareScreen() {
       {pending?.kind === "start-emergency" && (
         <ConfirmDialog
           title="Start the emergency?"
-          message="The current patient's consultation (if any) will pause while the emergency is handled."
+          message="This doctor will be marked on emergency until it is finished."
           confirmLabel="Start emergency"
           busy={startEmergency.isPending}
+          confirmDisabled={connectionLost}
           onCancel={() => setPending(null)}
           onConfirm={() => {
-            startEmergency.start();
+            startEmergency.start(activeDoctorId, activeDoctorId);
             setPending(null);
           }}
         />
@@ -295,9 +356,10 @@ export function CareScreen() {
           message="The queue will resume as normal."
           confirmLabel="Finish emergency"
           busy={finishEmergency.isPending}
+          confirmDisabled={connectionLost}
           onCancel={() => setPending(null)}
           onConfirm={() => {
-            finishEmergency.start();
+            finishEmergency.start(activeDoctorId, activeDoctorId);
             setPending(null);
           }}
         />
@@ -306,12 +368,13 @@ export function CareScreen() {
       {pending?.kind === "unavailable" && (
         <ConfirmDialog
           title="Mark this doctor unavailable?"
-          message="No new walk-ins or bookings will be accepted until marked available again."
+          message="Nobody can be called in for this doctor until marked available again."
           confirmLabel="Mark unavailable"
           busy={reportUnavailable.isPending}
+          confirmDisabled={connectionLost}
           onCancel={() => setPending(null)}
           onConfirm={() => {
-            reportUnavailable.start();
+            reportUnavailable.start(activeDoctorId, activeDoctorId);
             setPending(null);
           }}
         />
@@ -323,9 +386,10 @@ export function CareScreen() {
           message="The queue will resume accepting new patients."
           confirmLabel="Mark available"
           busy={reportAvailable.isPending}
+          confirmDisabled={connectionLost}
           onCancel={() => setPending(null)}
           onConfirm={() => {
-            reportAvailable.start();
+            reportAvailable.start(activeDoctorId, activeDoctorId);
             setPending(null);
           }}
         />
@@ -335,13 +399,23 @@ export function CareScreen() {
         reportUnavailable, reportAvailable].map((action, i) =>
         action.state.status === "failed" ? (
           <Banner key={i} kind="error">
-            {action.state.error.message}
+            {action.state.label}: {action.state.error.message}
           </Banner>
         ) : action.state.status === "unknown" ? (
           <Banner key={i} kind="warning">
-            Not confirmed yet — the connection dropped.{" "}
+            {action.state.label}: not confirmed yet — the connection dropped.{" "}
             <button type="button" onClick={action.tryAgain}>
               Try again
+            </button>{" "}
+            <button
+              type="button"
+              onClick={() => {
+                action.dismiss();
+                queueQuery.refetchNow();
+                predictions.refetchNow();
+              }}
+            >
+              Dismiss (check the queue first)
             </button>
           </Banner>
         ) : null,

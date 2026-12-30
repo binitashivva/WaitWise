@@ -24,7 +24,13 @@ export function EstimateCell({
   if (!isWaiting) return <span className="estimate estimate-unavailable">—</span>;
 
   if (isLoading) return <span className="estimate estimate-pending">Loading</span>;
-  if (isFetching) return <span className="estimate estimate-pending">Updating</span>;
+
+  const hasRange = Boolean(row && row.method !== "unavailable" && row.start_from != null &&
+    row.start_to != null);
+
+  // A background refresh never hides a range that is already on screen -- it keeps showing the
+  // last valid one, with a small note, instead of blanking the cell every 15 seconds.
+  if (isFetching && !hasRange) return <span className="estimate estimate-pending">Updating</span>;
 
   if (outOfDate) {
     const when = clockTime(computedAt);
@@ -35,7 +41,7 @@ export function EstimateCell({
     );
   }
 
-  if (!row || row.method === "unavailable" || row.start_from == null || row.start_to == null) {
+  if (!row || !hasRange) {
     return <span className="estimate estimate-unavailable">No estimate available</span>;
   }
 
@@ -44,6 +50,7 @@ export function EstimateCell({
     <span className="estimate">
       {range}
       {row.method === "rule_based" && <span className="tag tag-rule">rule-based</span>}
+      {isFetching && <span className="estimate-updating-note">Updating</span>}
     </span>
   );
 }

@@ -10,6 +10,9 @@ interface AuthState {
   loading: boolean;
   today: string | null;
   expired: boolean;
+  /** The server never confirmed a sign-out (a dropped connection): the person is still signed
+   * in as far as anyone can tell, so patient data must stay hidden until logout() succeeds. */
+  signOutFailed: boolean;
   setToday: (today: string) => void;
   login: (username: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
@@ -22,6 +25,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [today, setTodayState] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [expired, setExpired] = useState(false);
+  const [signOutFailed, setSignOutFailed] = useState(false);
 
   const adopt = useCallback((next: Identity | null) => {
     setCsrfToken(next?.csrf_token ?? null);
@@ -70,11 +74,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(async () => {
     try {
       await api.logout();
-    } finally {
-      queryClient.clear();
-      setExpired(false);
-      adopt(null);
+    } catch {
+      // Not confirmed: never show the login page as if it had worked -- the session may
+      // still be live server-side. The caller keeps offering to try again.
+      setSignOutFailed(true);
+      return;
     }
+    setSignOutFailed(false);
+    queryClient.clear();
+    setExpired(false);
+    adopt(null);
   }, [adopt]);
 
   useHeartbeat(identity !== null);
@@ -86,6 +95,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         loading,
         today,
         expired,
+        signOutFailed,
         setToday: setTodayState,
         login,
         logout,

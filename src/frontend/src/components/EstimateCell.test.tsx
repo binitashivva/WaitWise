@@ -36,10 +36,18 @@ describe("EstimateCell", () => {
     expect(screen.getByText("Loading")).toBeInTheDocument();
   });
 
-  it("shows 'Updating' while a refresh is in flight, even if old data exists", () => {
+  it("keeps showing the last valid range during a background refresh, with a small " +
+     "'Updating' note, instead of hiding it", () => {
     render(<EstimateCell {...BASE} row={READY_ROW} isFetching />);
+    expect(screen.getByText(/09:45.*10:05/)).toBeInTheDocument();
     expect(screen.getByText("Updating")).toBeInTheDocument();
   });
+
+  it("falls back to plain 'Updating' when a refresh is in flight and there is no prior range",
+    () => {
+      render(<EstimateCell {...BASE} isFetching />);
+      expect(screen.getByText("Updating")).toBeInTheDocument();
+    });
 
   it("shows 'Out of date, last updated HH:MM' when stale, using the last computed time", () => {
     render(<EstimateCell {...BASE} row={READY_ROW} outOfDate computedAt="2026-12-28T09:40:00" />);

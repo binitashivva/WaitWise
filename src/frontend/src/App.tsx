@@ -4,6 +4,21 @@ import { LoginPage } from "./screens/LoginPage";
 import { ReceptionScreen } from "./screens/ReceptionScreen";
 import { CareScreen } from "./screens/CareScreen";
 import { AdminPlaceholder } from "./screens/AdminPlaceholder";
+import { Banner } from "./components/Banner";
+
+function SignOutBlocked() {
+  const { logout } = useAuth();
+  return (
+    <div className="screen">
+      <Banner kind="warning">
+        Not signed out yet: no connection.{" "}
+        <button type="button" onClick={() => void logout()}>
+          Try again
+        </button>
+      </Banner>
+    </div>
+  );
+}
 
 function HomeForRole() {
   const { identity } = useAuth();
@@ -21,9 +36,10 @@ function HomeForRole() {
 }
 
 function Gate() {
-  const { identity, loading, expired } = useAuth();
+  const { identity, loading, expired, signOutFailed } = useAuth();
   if (loading) return <div className="screen-loading">Loading…</div>;
   if (!identity) return <LoginPage expiredNotice={expired} />;
+  if (signOutFailed) return <SignOutBlocked />;
   return <HomeForRole />;
 }
 

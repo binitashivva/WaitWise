@@ -32,7 +32,7 @@ export const EMPTY_QUEUE: QueueView = {
   date: "2026-12-29",
   working: true,
   doctor_active: true,
-  doctor_status: "present",
+  doctor_status: "Available",
   current_visit_id: null,
   next_visit_id: null,
   emergencies_pending: 0,

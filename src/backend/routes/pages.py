@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 
 from src.backend.settings import ROOT
@@ -58,7 +58,12 @@ def mount_frontend(app) -> bool:
     @app.get("/app/{rest:path}")
     def app_page(rest: str):
         if rest:
-            candidate = (DIST / rest).resolve()
+            try:
+                candidate = (DIST / rest).resolve()
+            except (ValueError, OSError):
+                # A NUL byte or other value no filesystem path can hold: not a real file, and
+                # not a client-side route either -- a clean 404, never a crash.
+                raise HTTPException(status_code=404) from None
             if candidate.is_file() and candidate.is_relative_to(root_dir):
                 return FileResponse(candidate)
         return HTMLResponse(index_html)

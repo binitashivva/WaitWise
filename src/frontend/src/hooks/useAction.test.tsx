@@ -27,7 +27,7 @@ describe("useAction", () => {
     });
     const { result } = renderHook(() => useAction(run));
 
-    act(() => result.current.start());
+    act(() => result.current.start("D-CAR-01"));
     for (let i = 0; i < 3; i++) {
       await flushMicrotasks();
       await act(async () => {
@@ -41,13 +41,99 @@ describe("useAction", () => {
     expect(run).toHaveBeenCalledTimes(4); // 1 initial + 3 retries
   });
 
+  it("keeps the request frozen at the moment of the first press, even if the caller's own\n" +
+     "   values would be different by the time a retry runs", async () => {
+    const seenArgs: string[] = [];
+    const run = vi.fn(async (_requestId: string, doctorId: string) => {
+      seenArgs.push(doctorId);
+      throw new UnknownResultError("dropped");
+    });
+    const { result } = renderHook(() => useAction(run));
+
+    act(() => result.current.start("D-CAR-01", "D-CAR-01"));
+    for (let i = 0; i < 3; i++) {
+      await flushMicrotasks();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+    }
+    await flushMicrotasks();
+
+    expect(seenArgs.every((doctorId) => doctorId === "D-CAR-01")).toBe(true);
+    if (result.current.state.status !== "idle") {
+      expect(result.current.state.label).toBe("D-CAR-01");
+    } else {
+      throw new Error("expected a non-idle state");
+    }
+  });
+
+  it("ignores a new start while the same action is still pending", async () => {
+    vi.useRealTimers();
+    let calls = 0;
+    const run = vi.fn(async () => {
+      calls += 1;
+      await new Promise((r) => setTimeout(r, 50));
+      return "ok";
+    });
+    const { result } = renderHook(() => useAction(run));
+
+    act(() => result.current.start("D-CAR-01"));
+    act(() => result.current.start("D-CAR-01")); // ignored -- the first is still pending
+    await waitFor(() => expect(result.current.state.status).toBe("done"));
+
+    expect(calls).toBe(1);
+    vi.useFakeTimers();
+  });
+
+  it("ignores a new start while the result of the last attempt is still unknown", async () => {
+    const run = vi.fn(async () => {
+      throw new UnknownResultError("dropped");
+    });
+    const { result } = renderHook(() => useAction(run));
+
+    act(() => result.current.start("D-CAR-01"));
+    for (let i = 0; i < 3; i++) {
+      await flushMicrotasks();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+    }
+    await flushMicrotasks();
+    expect(result.current.state.status).toBe("unknown");
+
+    act(() => result.current.start("D-CAR-01")); // ignored -- still unknown, not idle
+    await flushMicrotasks();
+    expect(result.current.state.status).toBe("unknown");
+    expect(run).toHaveBeenCalledTimes(4); // no extra call from the ignored start
+  });
+
+  it("dismiss clears an unknown result back to idle, allowing a fresh start", async () => {
+    const run = vi.fn(async () => {
+      throw new UnknownResultError("dropped");
+    });
+    const { result } = renderHook(() => useAction(run));
+
+    act(() => result.current.start("D-CAR-01"));
+    for (let i = 0; i < 3; i++) {
+      await flushMicrotasks();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+    }
+    await flushMicrotasks();
+    expect(result.current.state.status).toBe("unknown");
+
+    act(() => result.current.dismiss());
+    expect(result.current.state.status).toBe("idle");
+  });
+
   it("never reports failure for a dropped connection -- only 'unknown', with tryAgain", async () => {
     const run = vi.fn(async () => {
       throw new UnknownResultError("dropped");
     });
     const { result } = renderHook(() => useAction(run));
 
-    act(() => result.current.start());
+    act(() => result.current.start("D-CAR-01"));
     for (let i = 0; i < 3; i++) {
       await flushMicrotasks();
       await act(async () => {
@@ -67,7 +153,7 @@ describe("useAction", () => {
     });
     const { result } = renderHook(() => useAction(run));
 
-    act(() => result.current.start());
+    act(() => result.current.start("D-CAR-01"));
     await flushMicrotasks();
 
     expect(result.current.state.status).toBe("failed");
@@ -86,7 +172,7 @@ describe("useAction", () => {
     const { result } = renderHook(() => useAction(run));
 
     await act(async () => {
-      result.current.start("V-1");
+      result.current.start("token 1", "V-1");
     });
     await waitFor(() => expect(result.current.state.status).toBe("unknown"), { timeout: 15000 });
 

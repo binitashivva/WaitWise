@@ -7,6 +7,13 @@ import { App } from "./App";
 import { server } from "./test/server";
 import { DOCTORS, IDENTITY_DOCTOR, IDENTITY_NURSE, IDENTITY_RECEPTION } from "./test/fixtures";
 
+function signedInAsReception() {
+  server.use(
+    http.get("/auth/me", () => HttpResponse.json(IDENTITY_RECEPTION)),
+    http.get("/doctors", () => HttpResponse.json(DOCTORS)),
+  );
+}
+
 function renderApp() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
@@ -63,5 +70,43 @@ describe("App role-based routing", () => {
     );
     expect(screen.getByText(/D-CAR-01/)).toBeInTheDocument();
     expect(screen.queryByRole("combobox")).not.toBeInTheDocument(); // no doctor picker for a Doctor
+  });
+});
+
+// ----- fix 9: a sign-out the server never confirmed must not look like a successful one -----
+
+describe("sign-out that the server never confirms", () => {
+  it("hides patient data and offers to try again, instead of showing the login page", async () => {
+    signedInAsReception();
+    server.use(http.post("/auth/logout", () => HttpResponse.error()));
+    renderApp();
+
+    await screen.findByRole("heading", { name: "Reception" });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: /sign out/i }));
+
+    await screen.findByText(/not signed out yet: no connection/i);
+    expect(screen.queryByText(/today's queue/i)).not.toBeInTheDocument(); // patient data hidden
+    expect(screen.queryByLabelText(/username/i)).not.toBeInTheDocument(); // not the login page
+    expect(screen.getByRole("button", { name: /try again/i })).toBeInTheDocument();
+  });
+
+  it("signs out normally once the retried request is confirmed", async () => {
+    signedInAsReception();
+    let fail = true;
+    server.use(http.post("/auth/logout", () => {
+      if (fail) return HttpResponse.error();
+      return new HttpResponse(null, { status: 204 });
+    }));
+    renderApp();
+
+    await screen.findByRole("heading", { name: "Reception" });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: /sign out/i }));
+    await screen.findByText(/not signed out yet: no connection/i);
+
+    fail = false;
+    await user.click(screen.getByRole("button", { name: /try again/i }));
+    await waitFor(() => expect(screen.getByLabelText(/username/i)).toBeInTheDocument());
   });
 });
