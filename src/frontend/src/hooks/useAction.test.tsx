@@ -1,4 +1,5 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
+import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAction } from "./useAction";
 import { ApiError, UnknownResultError } from "../api/client";
@@ -185,4 +186,28 @@ describe("useAction", () => {
     expect(new Set(seenIds).size).toBe(1); // tryAgain did not mint a new id
     expect(run.mock.calls.every((call) => call[1] === "V-1")).toBe(true);
   }, 20000);
+
+  it("finishes an action inside StrictMode, which runs effects twice", async () => {
+    const run = vi.fn(async () => "ok");
+    const { result } = renderHook(() => useAction(run), { wrapper: StrictMode });
+
+    act(() => void result.current.start("D-CAR-01"));
+    await flushMicrotasks();
+
+    expect(result.current.state.status).toBe("done");
+  });
+
+  it("never lets the answer to an older request overwrite a newer one", async () => {
+    const answers: ((value: string) => void)[] = [];
+    const run = vi.fn(() => new Promise<string>((resolve) => answers.push(resolve)));
+    const { result } = renderHook(() => useAction(run));
+
+    act(() => void result.current.start("first"));
+    act(() => result.current.reset());
+    act(() => void result.current.start("second"));
+    await act(async () => answers[1]("second answer"));
+    await act(async () => answers[0]("first answer")); // arrives late
+
+    expect(result.current.state).toMatchObject({ status: "done", result: "second answer" });
+  });
 });

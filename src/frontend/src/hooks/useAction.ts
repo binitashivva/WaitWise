@@ -21,75 +21,88 @@ export type ActionState<T = unknown> =
  * every automatic retry and every `tryAgain()` sends exactly that, even if the values the caller
  * would otherwise close over (the doctor picked, the form's contents) change afterward. `label`
  * names the doctor or token the action is about, for error messages; it is frozen the same way.
- * A new `start()` is ignored while the action is pending or its result is still unknown -- call
- * `dismiss()` first. Retrying stops, without reporting anything further, once the component that
- * owns this hook unmounts (the screen closed, or the person signed out).
+ * A new `start()` is ignored (and returns false) while the action is pending or its result is
+ * still unknown -- call `dismiss()` first. An answer to a dismissed or older request is dropped.
+ * Retrying stops, without reporting anything further, once the component that owns this hook
+ * unmounts (the screen closed, or the person signed out).
  */
 export function useAction<Args extends unknown[], T>(
   run: (requestId: string, ...args: Args) => Promise<T>,
 ) {
   const [state, setState] = useState<ActionState<T>>({ status: "idle" });
-  const stateRef = useRef(state);
-  stateRef.current = state;
+  const stateRef = useRef(state); // updated at once, so two presses before a render see it
+  const generationRef = useRef(0);
   const requestIdRef = useRef<string | null>(null);
   const argsRef = useRef<Args | null>(null);
   const activeRef = useRef(true);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    activeRef.current = true; // StrictMode runs the cleanup once and then the effect again
+    return () => {
       activeRef.current = false;
-    },
-    [],
-  );
+    };
+  }, []);
+
+  const update = useCallback((next: ActionState<T>) => {
+    stateRef.current = next;
+    setState(next);
+  }, []);
 
   const attempt = useCallback(
-    async (requestId: string, attemptNumber: number, args: Args, label: string) => {
-      try {
-        const result = await run(requestId, ...args);
-        if (!activeRef.current) return;
-        setState({ status: "done", result, label });
-      } catch (error) {
-        if (!activeRef.current) return;
-        if (error instanceof UnknownResultError) {
-          if (attemptNumber < RETRY_DELAYS_MS.length) {
-            await new Promise((r) => setTimeout(r, RETRY_DELAYS_MS[attemptNumber]));
-            if (!activeRef.current) return;
-            await attempt(requestId, attemptNumber + 1, args, label);
+    async (requestId: string, args: Args, label: string) => {
+      const generation = ++generationRef.current;
+      const stale = () => !activeRef.current || generation !== generationRef.current;
+      for (let attemptNumber = 0; ; attemptNumber++) {
+        try {
+          const result = await run(requestId, ...args);
+          if (!stale()) update({ status: "done", result, label });
+          return;
+        } catch (error) {
+          if (stale()) return;
+          if (error instanceof ApiError) {
+            update({ status: "failed", error, label });
             return;
           }
-          setState({ status: "unknown", error, label });
-        } else if (error instanceof ApiError) {
-          setState({ status: "failed", error, label });
-        } else {
-          throw error;
+          if (!(error instanceof UnknownResultError)) throw error;
+          if (attemptNumber >= RETRY_DELAYS_MS.length) {
+            update({ status: "unknown", error, label });
+            return;
+          }
+          await new Promise((r) => setTimeout(r, RETRY_DELAYS_MS[attemptNumber]));
+          if (stale()) return;
         }
       }
     },
-    [run],
+    [run, update],
   );
 
   const start = useCallback(
-    (label: string, ...args: Args) => {
+    (label: string, ...args: Args): boolean => {
       // A pending action, or one whose result is still unknown, must not be started again:
       // dismiss() (or a definite success/failure) is required first.
-      if (stateRef.current.status === "pending" || stateRef.current.status === "unknown") return;
+      const { status } = stateRef.current;
+      if (status === "pending" || status === "unknown") return false;
       const requestId = newRequestId();
       requestIdRef.current = requestId;
       argsRef.current = args;
-      setState({ status: "pending", label });
-      void attempt(requestId, 0, args, label);
+      update({ status: "pending", label });
+      void attempt(requestId, args, label);
+      return true;
     },
-    [attempt],
+    [attempt, update],
   );
 
   const tryAgain = useCallback(() => {
-    if (!requestIdRef.current || !argsRef.current) return;
-    const label = stateRef.current.status === "idle" ? "" : stateRef.current.label;
-    setState({ status: "pending", label });
-    void attempt(requestIdRef.current, 0, argsRef.current, label);
-  }, [attempt]);
+    const current = stateRef.current;
+    if (current.status !== "unknown" || !requestIdRef.current || !argsRef.current) return;
+    update({ status: "pending", label: current.label });
+    void attempt(requestIdRef.current, argsRef.current, current.label);
+  }, [attempt, update]);
 
-  const dismiss = useCallback(() => setState({ status: "idle" }), []);
+  const dismiss = useCallback(() => {
+    generationRef.current++;
+    update({ status: "idle" });
+  }, [update]);
 
   return {
     state,

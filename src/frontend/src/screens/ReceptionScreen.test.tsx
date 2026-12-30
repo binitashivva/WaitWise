@@ -283,4 +283,161 @@ describe("ReceptionScreen", () => {
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
     await waitFor(() => expect(queueCalls).toBeGreaterThan(before));
   }, 15000);
+
+  // ----- review 2, fixes 1 & 2: a link is never shown with another patient's token or doctor ---
+
+  const TWO_WITH_LINKS = {
+    ...QUEUE_WITH_PATIENTS,
+    visits: [
+      QUEUE_WITH_PATIENTS.visits[0],
+      { ...QUEUE_WITH_PATIENTS.visits[1], status: "waiting" as const },
+    ],
+  };
+
+  const linkBox = () => ({
+    token: screen.getByTestId("link-token-number").textContent,
+    doctor: screen.getByTestId("link-doctor").textContent,
+  });
+
+  const unconfirmed = () =>
+    waitFor(() => expect(screen.getByRole("status").textContent).toMatch(/not confirmed/i),
+      { timeout: 10000 });
+
+  async function chooseDoctor(user: ReturnType<typeof userEvent.setup>, doctorId: string) {
+    await screen.findByRole("option", { name: /D-GYN-01/i });
+    await user.selectOptions(screen.getAllByRole("combobox")[0], doctorId);
+  }
+
+  it("keeps token 1 with token 1's link when Replace link on token 2 is ignored", async () => {
+    let dropped = true;
+    server.use(
+      http.get("/queues/:doctorId/:day", () => HttpResponse.json(TWO_WITH_LINKS)),
+      http.post("/visits/:visitId/new-link", ({ params }) =>
+        dropped
+          ? HttpResponse.error()
+          : HttpResponse.json({ visit_id: params.visitId, patient_link: `/p/${params.visitId}` })),
+    );
+    renderWithProviders(<ReceptionScreen />);
+    const user = userEvent.setup();
+    const buttons = await screen.findAllByRole("button", { name: /replace link/i });
+    await user.click(buttons[0]);
+    await unconfirmed();
+    await user.click(screen.getAllByRole("button", { name: /replace link/i })[1]); // ignored
+
+    dropped = false;
+    await user.click(screen.getByRole("button", { name: /try again/i }));
+
+    await screen.findByRole("button", { name: /copy link/i });
+    expect(linkBox().token).toBe("1");
+    expect(screen.getByText(/\/patient\/V-1$/)).toBeInTheDocument();
+  }, 15000);
+
+  it("never shows doctor A's slow registration as doctor B's patient", async () => {
+    const asked: string[] = [];
+    server.use(http.post("/visits/walk-ins", async ({ request }) => {
+      const { doctor_id } = (await request.json()) as { doctor_id: string };
+      asked.push(doctor_id);
+      await delay(doctor_id === "D-CAR-01" ? 400 : 0);
+      return HttpResponse.json(doctor_id === "D-CAR-01"
+        ? { visit_id: "V-9", token_number: 9, patient_link: "/p/for-a" }
+        : { visit_id: "V-11", token_number: 11, patient_link: "/p/for-b" });
+    }));
+    renderWithProviders(<ReceptionScreen />);
+    const user = userEvent.setup();
+    await user.selectOptions(await screen.findByLabelText(/patient type/i), "New");
+    await user.click(screen.getByRole("button", { name: /register walk-in/i }));
+    await chooseDoctor(user, "D-GYN-01");
+    await user.click(screen.getByRole("button", { name: /working|register walk-in/i }));
+
+    await screen.findByRole("button", { name: /copy link/i }, { timeout: 2000 });
+    expect(linkBox()).toEqual({ token: "9", doctor: "D-CAR-01" });
+    expect(screen.getByText(/\/patient\/for-a$/)).toBeInTheDocument();
+    expect(asked).toEqual(["D-CAR-01"]);
+  });
+
+  it("keeps the unconfirmed Register and Replace link warnings when the doctor changes",
+    async () => {
+      server.use(
+        http.post("/visits/walk-ins", () => HttpResponse.error()),
+        http.post("/visits/:visitId/new-link", () => HttpResponse.error()),
+      );
+      renderWithProviders(<ReceptionScreen />);
+      const user = userEvent.setup();
+      await user.selectOptions(await screen.findByLabelText(/patient type/i), "New");
+      await user.click(screen.getByRole("button", { name: /register walk-in/i }));
+      await user.click((await screen.findAllByRole("button", { name: /replace link/i }))[0]);
+      await waitFor(() => expect(screen.getAllByText(/not confirmed yet/i)).toHaveLength(2),
+        { timeout: 10000 });
+
+      await chooseDoctor(user, "D-GYN-01");
+
+      const warnings = screen.getAllByRole("status").map((w) => w.textContent ?? "");
+      expect(warnings).toHaveLength(2);
+      expect(warnings[0]).toMatch(/D-CAR-01/);
+      expect(warnings[1]).toMatch(/token 1/);
+    }, 15000);
+
+  async function bookWhileRegistering(user: ReturnType<typeof userEvent.setup>) {
+    await user.selectOptions(await screen.findByLabelText(/patient type/i), "New");
+    await user.click(screen.getByRole("button", { name: /register walk-in/i }));
+    await user.type(screen.getByLabelText(/booking slot/i), "2026-12-29T10:00");
+  }
+
+  it("does not drop a pending registration when Done closes another link box", async () => {
+    server.use(http.post("/visits/walk-ins", async () => {
+      await delay(500);
+      return HttpResponse.json({ visit_id: "V-9", token_number: 9, patient_link: "/p/abc" });
+    }));
+    renderWithProviders(<ReceptionScreen />);
+    const user = userEvent.setup();
+    await bookWhileRegistering(user);
+    await user.click(screen.getByRole("button", { name: /book online slot/i }));
+    await screen.findByText("10");
+    await user.click(screen.getByRole("button", { name: /^done$/i }));
+
+    await screen.findByText("9", {}, { timeout: 2000 });
+    expect(linkBox().doctor).toBe("D-CAR-01");
+  });
+
+  it("keeps an unconfirmed warning through Done, and shows its link after Try again",
+    async () => {
+      let dropped = true;
+      server.use(http.post("/visits/walk-ins", () =>
+        dropped
+          ? HttpResponse.error()
+          : HttpResponse.json({ visit_id: "V-9", token_number: 9, patient_link: "/p/abc" })));
+      renderWithProviders(<ReceptionScreen />);
+      const user = userEvent.setup();
+      await bookWhileRegistering(user);
+      await unconfirmed();
+      await user.click(screen.getByRole("button", { name: /book online slot/i }));
+      await screen.findByText("10");
+      await user.click(screen.getByRole("button", { name: /^done$/i }));
+      expect(screen.getByRole("status").textContent).toMatch(/not confirmed/i);
+
+      await user.click(screen.getByRole("button", { name: /book online slot/i })); // no slot now
+      dropped = false;
+      await user.click(screen.getByRole("button", { name: /try again/i }));
+      await screen.findByText("9");
+      expect(linkBox()).toEqual({ token: "9", doctor: "D-CAR-01" });
+    }, 15000);
+
+  it("shows a retried registration's link even after a later booking's box", async () => {
+    let dropped = true;
+    server.use(http.post("/visits/walk-ins", () =>
+      dropped
+        ? HttpResponse.error()
+        : HttpResponse.json({ visit_id: "V-9", token_number: 9, patient_link: "/p/abc" })));
+    renderWithProviders(<ReceptionScreen />);
+    const user = userEvent.setup();
+    await bookWhileRegistering(user);
+    await unconfirmed();
+    await user.click(screen.getByRole("button", { name: /book online slot/i }));
+    await screen.findByText("10");
+
+    dropped = false;
+    await user.click(screen.getByRole("button", { name: /try again/i }));
+    await screen.findByText("9");
+    expect(screen.queryByText("10")).not.toBeInTheDocument();
+  }, 15000);
 });

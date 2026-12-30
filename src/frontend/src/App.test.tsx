@@ -1,9 +1,11 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { http, HttpResponse } from "msw";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { App } from "./App";
+import { SESSION_EXPIRED_EVENT } from "./api/queryClient";
+import { errorBody } from "./test/handlers";
 import { server } from "./test/server";
 import { DOCTORS, IDENTITY_DOCTOR, IDENTITY_NURSE, IDENTITY_RECEPTION } from "./test/fixtures";
 
@@ -108,5 +110,35 @@ describe("sign-out that the server never confirms", () => {
     fail = false;
     await user.click(screen.getByRole("button", { name: /try again/i }));
     await waitFor(() => expect(screen.getByLabelText(/username/i)).toBeInTheDocument());
+  });
+
+  async function pressSignOut() {
+    await screen.findByRole("heading", { name: "Reception" });
+    await userEvent.setup().click(screen.getByRole("button", { name: /sign out/i }));
+  }
+
+  it("shows the login page when sign-out answers 401: the session had already ended", async () => {
+    signedInAsReception();
+    server.use(http.post("/auth/logout", () =>
+      HttpResponse.json(errorBody("not_logged_in", "log in to continue"), { status: 401 })));
+    renderApp();
+    await pressSignOut();
+
+    await screen.findByLabelText(/username/i);
+    expect(screen.queryByText(/not signed out yet/i)).not.toBeInTheDocument();
+  });
+
+  it("forgets the failed sign-out when the session expires, so the next login works", async () => {
+    signedInAsReception();
+    server.use(http.post("/auth/logout", () => HttpResponse.error()));
+    renderApp();
+    await pressSignOut();
+    await screen.findByText(/not signed out yet/i);
+
+    act(() => void window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT)));
+    await signIn("test-reception");
+
+    await screen.findByRole("heading", { name: "Reception" });
+    expect(screen.queryByText(/not signed out yet/i)).not.toBeInTheDocument();
   });
 });

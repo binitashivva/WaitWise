@@ -14,7 +14,10 @@ import { PATIENT_TYPE_OPTIONS, toPatientType, type PatientTypeOption } from "../
 import type { Doctor } from "../api/types";
 
 type Pending = { kind: "cancel" | "confirm-no-show"; visitId: string; tokenNumber: number } | null;
-type LinkAction = "register" | "book" | "replace" | null;
+type LinkKind = "register" | "book" | "replace";
+/** Built from the request's own frozen arguments, so a link is never shown beside another
+ * patient's token or doctor. */
+type LinkResult = { doctorId: string; tokenNumber: number; patientLink: string };
 
 export function ReceptionScreen() {
   const { today, setToday } = useAuth();
@@ -51,12 +54,19 @@ export function ReceptionScreen() {
     predictions.refetchNow();
   };
 
-  const register = useAction((requestId: string, doctorId: string, patientType: PatientTypeOption | "") =>
-    api.registerWalkIn(doctorId, toPatientType(patientType), requestId),
+  const register = useAction(
+    async (requestId: string, doctorId: string, patientType: PatientTypeOption | ""):
+      Promise<LinkResult> => {
+      const made = await api.registerWalkIn(doctorId, toPatientType(patientType), requestId);
+      return { doctorId, tokenNumber: made.token_number, patientLink: made.patient_link };
+    },
   );
   const book = useAction(
-    (requestId: string, doctorId: string, patientType: PatientTypeOption | "", slot: string) =>
-      api.bookOnline(doctorId, toPatientType(patientType), slot, requestId),
+    async (requestId: string, doctorId: string, patientType: PatientTypeOption | "",
+      slot: string): Promise<LinkResult> => {
+      const made = await api.bookOnline(doctorId, toPatientType(patientType), slot, requestId);
+      return { doctorId, tokenNumber: made.token_number, patientLink: made.patient_link };
+    },
   );
   const cancel = useAction((requestId: string, visitId: string) => api.cancelVisit(visitId, requestId));
   const arrive = useAction((requestId: string, visitId: string) => api.markArrived(visitId, requestId));
@@ -66,12 +76,13 @@ export function ReceptionScreen() {
   const restoreNoShow = useAction((requestId: string, visitId: string) =>
     api.restoreNoShow(visitId, requestId),
   );
-  const replaceLink = useAction((requestId: string, visitId: string) => api.replaceLink(visitId, requestId));
-
-  // Which of register/book/replace started most recently -- the link box shows only its
-  // result, and disappears the instant any one of them starts, even before it resolves.
-  const [linkAction, setLinkAction] = useState<LinkAction>(null);
-  const [replaceToken, setReplaceToken] = useState<number | null>(null);
+  const replaceLink = useAction(
+    async (requestId: string, visitId: string, doctorId: string, tokenNumber: number):
+      Promise<LinkResult> => {
+      const made = await api.replaceLink(visitId, requestId);
+      return { doctorId, tokenNumber, patientLink: made.patient_link };
+    },
+  );
 
   const refetchStatuses = [
     cancel.state.status,
@@ -91,49 +102,51 @@ export function ReceptionScreen() {
   const canRegisterWalkIn = Boolean(doctorActive && queue?.working);
   const canBook = doctorActive;
 
-  const linkResult =
-    linkAction === "register" && register.state.status === "done"
-      ? { tokenNumber: register.state.result.token_number, patientLink: register.state.result.patient_link }
-      : linkAction === "book" && book.state.status === "done"
-        ? { tokenNumber: book.state.result.token_number, patientLink: book.state.result.patient_link }
-        : linkAction === "replace" && replaceLink.state.status === "done"
-          ? { tokenNumber: replaceToken ?? undefined, patientLink: replaceLink.state.result.patient_link }
-          : null;
+  // The box shows the finished result of whichever of these was started or retried last. One
+  // still running is left alone, and its box appears when it finishes.
+  const linkActions = { register, book, replace: replaceLink };
+  const [linkOrder, setLinkOrder] = useState<LinkKind[]>([]);
+  const shownKind = linkOrder.find((kind) => linkActions[kind].state.status === "done");
+  const shownState = shownKind ? linkActions[shownKind].state : null;
+  const linkResult = shownState?.status === "done" ? shownState.result : null;
+
+  /** Call only for a start that was accepted: an ignored one must change nothing. */
+  function linkStarted(kind: LinkKind) {
+    setLinkOrder((order) => [kind, ...order.filter((k) => k !== kind)]);
+    for (const [other, action] of Object.entries(linkActions)) {
+      if (other !== kind && action.state.status === "done") action.reset();
+    }
+  }
+
+  function clearLinkBox() {
+    if (shownKind) linkActions[shownKind].reset();
+  }
 
   function startRegister() {
-    setLinkAction("register");
-    register.start(activeDoctorId, activeDoctorId, patientType);
+    if (register.start(activeDoctorId, activeDoctorId, patientType)) linkStarted("register");
   }
 
   function startBook() {
-    setLinkAction("book");
-    book.start(activeDoctorId, activeDoctorId, patientType, slot);
+    if (book.start(activeDoctorId, activeDoctorId, patientType, slot)) linkStarted("book");
   }
 
   function startReplace(visitId: string, tokenNumber: number) {
-    setLinkAction("replace");
-    setReplaceToken(tokenNumber);
-    replaceLink.start(`token ${tokenNumber}`, visitId);
+    const started = replaceLink.start(
+      `token ${tokenNumber}`, visitId, activeDoctorId, tokenNumber);
+    if (started) linkStarted("replace");
   }
 
   function closeLink() {
-    setLinkAction(null);
-    register.reset();
-    replaceLink.reset();
-    book.reset();
+    clearLinkBox();
     setPatientType("");
     setSlot("");
     refreshAfterAction();
   }
 
-  // Changing the doctor makes the box (and whichever action produced it) stale.
-  useEffect(() => {
-    setLinkAction(null);
-    register.reset();
-    book.reset();
-    replaceLink.reset();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeDoctorId]);
+  function changeDoctor(next: string) {
+    clearLinkBox();
+    setDoctorId(next);
+  }
 
   const currentVisit = queue?.visits.find((v) => v.visit_id === queue.current_visit_id);
   const statusBadge = currentVisit ? `with token ${currentVisit.token_number}` : queue?.doctor_status;
@@ -141,6 +154,7 @@ export function ReceptionScreen() {
   function renderActionBanner(
     action: { state: ActionState; tryAgain: () => void; dismiss: () => void },
     key: string,
+    retry: () => void = action.tryAgain,
   ) {
     if (action.state.status === "failed") {
       return (
@@ -153,7 +167,7 @@ export function ReceptionScreen() {
       return (
         <Banner key={key} kind="warning">
           {action.state.label}: not confirmed yet — the connection dropped.{" "}
-          <button type="button" onClick={action.tryAgain}>
+          <button type="button" onClick={retry}>
             Try again
           </button>{" "}
           <button
@@ -180,6 +194,8 @@ export function ReceptionScreen() {
 
       {linkResult && (
         <LinkDisplay
+          key={linkResult.patientLink}
+          doctorId={linkResult.doctorId}
           tokenNumber={linkResult.tokenNumber}
           patientLink={linkResult.patientLink}
           onClose={closeLink}
@@ -188,7 +204,7 @@ export function ReceptionScreen() {
 
       <section className="panel">
         <h2>Doctor</h2>
-        <select value={activeDoctorId} onChange={(e) => setDoctorId(e.target.value)}>
+        <select value={activeDoctorId} onChange={(e) => changeDoctor(e.target.value)}>
           {doctors.map((d) => (
             <option key={d.doctor_id} value={d.doctor_id}>
               {d.doctor_id} ({d.specialization}) {d.active ? "" : "— inactive"}
@@ -252,8 +268,14 @@ export function ReceptionScreen() {
             {book.isPending ? "Working…" : "Book online slot"}
           </button>
         </div>
-        {renderActionBanner(register, "register")}
-        {renderActionBanner(book, "book")}
+        {renderActionBanner(register, "register", () => {
+          register.tryAgain();
+          linkStarted("register");
+        })}
+        {renderActionBanner(book, "book", () => {
+          book.tryAgain();
+          linkStarted("book");
+        })}
       </section>
 
       {queue && (
@@ -325,9 +347,13 @@ export function ReceptionScreen() {
           {renderActionBanner(cancel, "cancel")}
           {renderActionBanner(confirmNoShow, "confirm-no-show")}
           {renderActionBanner(restoreNoShow, "restore")}
-          {renderActionBanner(replaceLink, "replace")}
         </section>
       )}
+      {/* outside the queue panel, which is absent while another doctor's queue loads */}
+      {renderActionBanner(replaceLink, "replace", () => {
+        replaceLink.tryAgain();
+        linkStarted("replace");
+      })}
 
       {pending && (
         <ConfirmDialog

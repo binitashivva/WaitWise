@@ -235,4 +235,24 @@ describe("CareScreen", () => {
     await waitFor(() => expect(button).toBeEnabled(), { timeout: 2000 });
     expect(calls).toBe(1);
   });
+
+  it("still offers the call and emergency buttons for an inactive doctor", async () => {
+    asNurse();
+    server.use(http.get("/queues/:doctorId/:day", () =>
+      HttpResponse.json({ ...TWO_WAITING, doctor_active: false, emergencies_pending: 1 })));
+    renderWithProviders(<CareScreen />);
+    expect(await screen.findByRole("button", { name: /^call next/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^start emergency$/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /call out of order/i })).toBeInTheDocument();
+  });
+
+  it("says patients can be called in again when marking a doctor available", async () => {
+    asNurse();
+    server.use(http.get("/queues/:doctorId/:day", () =>
+      HttpResponse.json({ ...EMPTY_QUEUE, doctor_status: "Unavailable" })));
+    renderWithProviders(<CareScreen />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: /mark available/i }));
+    expect(screen.getByText("Patients can be called in again.")).toBeInTheDocument();
+  });
 });

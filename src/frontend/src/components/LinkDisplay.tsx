@@ -1,7 +1,8 @@
 import { useState } from "react";
 
 interface LinkDisplayProps {
-  tokenNumber?: number;
+  doctorId: string;
+  tokenNumber: number;
   patientLink: string;
   onClose: () => void;
 }
@@ -9,7 +10,7 @@ interface LinkDisplayProps {
 /** Shown right after registering or booking, and after replacing a link. `patientLink` is the
  * server's own data endpoint (`/p/{code}`); staff are shown and given `/patient/{code}` instead
  * -- the same code, at the page meant for a person to open, not the read-only JSON endpoint. */
-export function LinkDisplay({ tokenNumber, patientLink, onClose }: LinkDisplayProps) {
+export function LinkDisplay({ doctorId, tokenNumber, patientLink, onClose }: LinkDisplayProps) {
   const [copied, setCopied] = useState(false);
   const code = patientLink.replace(/^\/p\//, "");
   const fullUrl = `${window.location.origin}/patient/${code}`;
@@ -26,11 +27,10 @@ export function LinkDisplay({ tokenNumber, patientLink, onClose }: LinkDisplayPr
 
   return (
     <div className="link-display">
-      {tokenNumber != null && (
-        <p>
-          Token number: <strong data-testid="link-token-number">{tokenNumber}</strong>
-        </p>
-      )}
+      <p>
+        Doctor: <strong data-testid="link-doctor">{doctorId}</strong> · Token number:{" "}
+        <strong data-testid="link-token-number">{tokenNumber}</strong>
+      </p>
       <p className="link-display-url">{fullUrl}</p>
       <div className="link-display-actions">
         <button type="button" onClick={copy}>

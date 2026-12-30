@@ -103,11 +103,10 @@ export function CareScreen() {
   }, statuses);
 
   // The server never reports "away": a doctor is present unless off shift or marked
-  // unavailable (a break or an emergency do not make the doctor absent).
+  // unavailable (a break or an emergency do not make the doctor absent). An inactive doctor
+  // only takes no new patients; those already in the queue are still handled.
   const doctorPresent = Boolean(
-    queue?.doctor_active &&
-      queue?.doctor_status !== "Unavailable" &&
-      queue?.doctor_status !== "Off shift",
+    queue && queue.doctor_status !== "Unavailable" && queue.doctor_status !== "Off shift",
   );
   const blockedByConsultation = Boolean(
     queue && queue.emergencies_pending > 0 && !queue.on_emergency && queue.current_visit_id,
@@ -383,7 +382,7 @@ export function CareScreen() {
       {pending?.kind === "available" && (
         <ConfirmDialog
           title="Mark this doctor available?"
-          message="The queue will resume accepting new patients."
+          message="Patients can be called in again."
           confirmLabel="Mark available"
           busy={reportAvailable.isPending}
           confirmDisabled={connectionLost}

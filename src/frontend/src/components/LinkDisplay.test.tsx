@@ -4,7 +4,7 @@ import { LinkDisplay } from "./LinkDisplay";
 
 describe("LinkDisplay", () => {
   it("shows staff a /patient/ link, not the /p/ data endpoint the server returned", () => {
-    render(<LinkDisplay tokenNumber={5} patientLink="/p/abc123" onClose={() => {}} />);
+    render(<LinkDisplay doctorId="D-CAR-01" tokenNumber={5} patientLink="/p/abc123" onClose={() => {}} />);
     expect(
       screen.getByText(`${window.location.origin}/patient/abc123`),
     ).toBeInTheDocument();

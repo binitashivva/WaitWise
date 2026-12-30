@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import { queryClient, SESSION_EXPIRED_EVENT } from "../api/queryClient";
-import { setCsrfToken } from "../api/client";
+import { ApiError, setCsrfToken, UnknownResultError } from "../api/client";
 import * as api from "../api/endpoints";
 import type { Identity } from "../api/types";
 import { useHeartbeat } from "../hooks/useHeartbeat";
@@ -36,6 +36,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     function onExpired() {
       setExpired(true);
+      setSignOutFailed(false);
       queryClient.clear();
       adopt(null);
     }
@@ -66,6 +67,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const next = await api.login(username, password);
       queryClient.clear(); // never keep another user's cached screen data
       setExpired(false);
+      setSignOutFailed(false);
       adopt(next);
     },
     [adopt],
@@ -74,11 +76,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(async () => {
     try {
       await api.logout();
-    } catch {
-      // Not confirmed: never show the login page as if it had worked -- the session may
-      // still be live server-side. The caller keeps offering to try again.
-      setSignOutFailed(true);
-      return;
+    } catch (error) {
+      // 401: the session has already ended, so this is a sign-out. Otherwise the person is
+      // still signed in as far as anyone can tell; only an unknown result gets the notice.
+      if (!(error instanceof ApiError && error.status === 401)) {
+        if (error instanceof UnknownResultError) setSignOutFailed(true);
+        return;
+      }
     }
     setSignOutFailed(false);
     queryClient.clear();
