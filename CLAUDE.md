@@ -6,7 +6,7 @@ OPD patient waiting-time prediction: a two-stage ML system (consultation duratio
 
 **[PROJECT_SPEC.md](PROJECT_SPEC.md) is the source of truth** for methodology, architecture, data schema and research papers. Read the relevant section before implementing. Never silently assume anything marked **TBD**; ask.
 
-**Current state:** synthetic data generation and validation (step 3) the queue-based baseline with a chronological split (step 4) the Stage 1 consultation-time models (step 5) the Stage 1-derived Stage 2 inputs (step 6) the Stage 2 waiting-time models with prediction intervals (step 7) the doctor-wise queue manager (step 8), the prediction service (step 9) and the Phase 3B backend (database, saved and rebuilt queues, regular refresh, logins, roles, API and patient link) are built. The server runs on this computer only; there are no screens, notifications or hosting yet. Everything else below is still proposed.
+**Current state:** synthetic data generation and validation (step 3) the queue-based baseline with a chronological split (step 4) the Stage 1 consultation-time models (step 5) the Stage 1-derived Stage 2 inputs (step 6) the Stage 2 waiting-time models with prediction intervals (step 7) the doctor-wise queue manager (step 8), the prediction service (step 9) and the Phase 3B backend (database, saved and rebuilt queues, regular refresh, logins, roles, API and patient link) are built, and so are the Phase 4A staff screens (login, Reception, Nurse and Doctor) in `src/frontend/`. The server runs on this computer only; there is no patient page, admin screens, notifications or hosting yet. Everything else below is still proposed.
 
 ## Commands
 
@@ -24,11 +24,15 @@ OPD patient waiting-time prediction: a two-stage ML system (consultation duratio
 | Backend setup | Create the PostgreSQL role and the `waitwise` and `waitwise_test` databases once, `Copy-Item .env.example .env` and fill it in, then `python scripts/load_doctors.py` (migrates `waitwise` and adds any of the 11 synthetic doctors not yet there, with their hours; existing doctors are left unchanged; needs `data/synthetic/`), then `python scripts/create_admin.py <username>` (password typed at a hidden prompt, 12 characters or more; no default) |
 | Test | `pytest` (database tests use only `waitwise_test`, **which they erase**, and are skipped with a reason if `.env` or the database is missing; skipped is not passed) |
 | Run backend | `python scripts/run_server.py` (`http://127.0.0.1:8000` only, one process; `--port` to change; needs `artifacts/final/` and a `PATIENT_LINK_SECRET` of 32 characters or more) |
-| Run frontend | TBD (React not started) |
-| Build | TBD |
-| Lint / format | TBD |
+| Frontend setup | `cd src/frontend; npm install` |
+| Run frontend (dev) | `cd src/frontend; npm run dev` (Vite dev server, proxied to a running backend) |
+| Build frontend | `cd src/frontend; npm run build` (type-checks with `tsc -b`, then writes `dist/`, which the backend serves at `/app/` if present) |
+| Frontend component tests | `cd src/frontend; npm test` (Vitest + Testing Library + MSW) |
+| Frontend browser tests | `cd src/frontend; npm run test:e2e` (Playwright, against a throwaway `waitwise_test` server with a jumpable clock, `tests/e2e_server.py`; needs `npm run build` first; **never at the same time as `pytest`** — both erase `waitwise_test`) |
+| Demo | `python tests/e2e_server.py` (or `python scripts/run_demo.py`; needs `npm run build` first; erases and reseeds `waitwise_test`, prints three made-up demo accounts, serves the app at `http://127.0.0.1:8100/app/`) |
+| Lint / format | TBD (Python); frontend type-checks (`tsc -b`) but has no linter configured |
 
-Activate `.venv` first. Generate, validate, evaluate, train Stage 1 and 2, build Stage 2 inputs and test work now; the other scripts do not exist yet. Generate takes `--config`, `--out-dir`, `--seed`; validate takes `--config`, `--data-dir`. Update this table as commands become real.
+Activate `.venv` first. Generate, validate, evaluate, train Stage 1 and 2, build Stage 2 inputs, test and the frontend commands work now; the other scripts do not exist yet. Generate takes `--config`, `--out-dir`, `--seed`; validate takes `--config`, `--data-dir`. Update this table as commands become real.
 
 ## Layout (spec §7.1; built parts noted)
 
@@ -45,9 +49,9 @@ src/queue/        queue_manager, event_processor, scheduler (built, step 8)
 src/notifications/  message_builder, notification_service
 src/services/     prediction_service, model_registry (built, step 9)
 src/backend/      settings, clock, db, models, actions, queue_store, queue_registry, rules, schedules, refresh, app, routes/, schemas, auth, admin, patient_link (built)
-src/frontend/     TBD
+src/frontend/     React + TypeScript + Vite (built, Phase 4A): src/api/ (client, endpoints, types), src/auth/, src/hooks/ (incl. usePredictions, the one place that fetches estimates), src/components/, src/screens/ (login, Reception, a Nurse/Doctor-shared CareScreen, an admin placeholder), src/lib/; e2e/ (Playwright specs, playwright.config.ts); patient page and admin screens not built (Phase 4B)
 artifacts/        models/, evaluation/
-tests/            test_data, test_baseline, test_stage1, test_stage2_inputs, test_stage2, test_queue, test_queue_replay, test_model_registry, test_prediction_service, test_prediction_replay, test_backend_basics, test_backend_queue, test_backend_restart, test_backend_api, test_backend_day, test_backend_server; others not built
+tests/            test_data, test_baseline, test_stage1, test_stage2_inputs, test_stage2, test_queue, test_queue_replay, test_model_registry, test_prediction_service, test_prediction_replay, test_backend_basics, test_backend_queue, test_backend_restart, test_backend_api, test_backend_day, test_backend_server; e2e_server.py (controllable-clock backend for the frontend's browser tests and the demo, built, Phase 4A); others not built
 docs/             architecture.md, data_dictionary.md
 ```
 
@@ -200,8 +204,19 @@ Synthetic data only. R = Reception, N = Nurse, D = Doctor (own queue only), A = 
 ## Backend still to do
 
 - **Before hosting:** secure cookies over HTTPS (`sessions.cookie_secure` is false now), and a login limit that does not lock out a whole hospital sharing one address.
-- **With the frontend:** automatic refreshes must not count as user activity for the idle timeout (now any request does, so a self-refreshing screen stays logged in for the full 12 hours).
 - **Later:** staff changing their own passwords.
+
+## Frontend notes (Phase 4A)
+
+- **Stack:** React 19 + TypeScript + Vite + React Router + TanStack Query; Vitest + Testing Library + MSW for component tests; Playwright for browser tests, against `tests/e2e_server.py` (a throwaway `waitwise_test` server whose clock can jump or fast-forward, never `waitwise`).
+- **Screens:** login, Reception, and one `CareScreen` shared by Nurse and Doctor (both act on one doctor's live queue). No patient page or admin screens yet (Phase 4B): `/patient/{code}` is a coming-soon placeholder that never reads or logs the code; `/admin` is a placeholder too. The frontend's own `doctor_status` checks use the server's real values (`Available`, `Unavailable`, `Break`, `Emergency`, `Off shift`, or none before a doctor is set up) — it never compares against `"away"`, which the server does not send. Only `Unavailable` and `Off shift` hide the call and start-emergency buttons; an inactive doctor keeps them, since patients already in the queue are still handled.
+- **Patient links shown to staff:** the server's `patient_link` field is the data endpoint, `/p/{code}` (`GET /p/{code}`, unauthenticated, read-only). `LinkDisplay` rewrites that into `/patient/{code}` — the same code, at the page meant for a person to open — before showing or copying it; nothing but that component makes the substitution. The link box names the doctor and token number, both taken from the frozen request that produced the link, never from separate screen state. It shows the finished register, book or replace-link result started or retried last; a new accepted start clears the old box, and an ignored one changes nothing. Changing the doctor or pressing Done clears only the finished box: a pending or unconfirmed action stays, and its link appears when it finishes.
+- **One shared estimate path:** every screen fetches a doctor's estimates through the same `usePredictions` hook, so Reception, Nurse and Doctor always show the identical range for the same patient at the same moment. A waiting patient's estimate cell is always one of a real range, "Loading" (no data yet), "Updating" (a background refresh — the last valid range, if there was one, stays on screen with a small "Updating" note rather than being hidden), "Out of date, last updated HH:MM", or "No estimate available" — never a bare dash, which is reserved for a patient who is not waiting. The backend's own `rule_based`/`unavailable` labelling and "model prediction failed" wording flow through unchanged.
+- **Staff actions:** `useAction`'s `start(label, ...args)` freezes the whole request — doctor, patient type, slot, visit — at the moment of the first press; every automatic retry and every "Try again" sends exactly that, even if the form or the doctor picked has since changed, and `label` (a doctor id or a token number) is named in the error shown. A new `start()` is ignored (and returns false) while the action is still pending (the button is disabled and reads "Working…") or its last result is unknown; an answer to a dismissed or older request is dropped. The hook works under React StrictMode (`npm run dev`). An unknown result offers "Try again" (same `request_id`) and "Dismiss", which tells staff to check the queue and refreshes it; retrying stops, without updating anything further, once the screen that started it closes or the person signs out. After any action — success or refusal — the queue and the estimates are refreshed; while the lost-connection banner is up, every action button is disabled.
+- **Session/idle handling:** a real action extends the 30-minute idle timeout; automatic background polling (tagged `X-Auto-Refresh`) does not. No successful response for 3 minutes shows a lost-connection banner and treats all estimates as out of date, without discarding the last data received. If signing out itself gets no confirmation from the server (a dropped connection), the login page is not shown as if it had worked: patient data stays hidden behind a "Not signed out yet: no connection" notice with its own "Try again", since the session may still be live. A 401 from sign-out means the session had already ended and counts as signed out; logging in or an expired session clears the notice.
+- **Dates and times:** a calendar date renders as e.g. "Mon 28 Dec 2026"; clock times are string-sliced from the backend's naive, hospital-local timestamps, never re-parsed with `new Date()`.
+- **Checked:** 79 component tests and 19 Playwright browser tests, including that Reception, Nurse and Doctor show the identical estimate for the same waiting patient.
+- **Demo:** `python tests/e2e_server.py` (or `scripts/run_demo.py`) seeds a working day for `D-CAR-01` and prints three made-up accounts (`demo-reception`, `demo-nurse`, `demo-doctor`); needs `npm run build` first so `src/frontend/dist/` exists for the backend to serve. `src/frontend/e2e/0-screenshots.spec.ts` writes to `WAITWISE_SCREENSHOT_DIR`, or to a git-ignored folder under `e2e/` by default.
 
 ## MVP build order
 
@@ -216,6 +231,6 @@ The spec does not mark an MVP cut-off; this is its full build order (§7.5).
 7. Build, train and evaluate Stage 2, including prediction ranges. **Done.**
 8. Queue manager, schedule logic, event processor. **Done.**
 9. Prediction service with event-triggered and periodic recalculation. **Done** (the backend server starts the refresh).
-10. Staff roles, dashboard/API, patient display. **Staff roles, API and patient link data done**; no screens yet.
+10. Staff roles, dashboard/API, patient display. **Staff roles, API, patient link data and the reception/nurse/doctor screens (Phase 4A) done**; the patient page and admin screens are Phase 4B.
 11. Notification threshold and WhatsApp integration (after provider selection).
 12. Tests, evaluation reports, audit trail, deployment docs.

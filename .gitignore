@@ -12,3 +12,12 @@ data/synthetic/
 
 # Trained models and evaluation output
 artifacts/
+
+# Frontend build and dependencies
+src/frontend/dist/
+src/frontend/node_modules/
+src/frontend/.vite/
+src/frontend/test-results/
+src/frontend/playwright-report/
+src/frontend/*.tsbuildinfo
+src/frontend/e2e/screenshots/

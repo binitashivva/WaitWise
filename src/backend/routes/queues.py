@@ -22,13 +22,13 @@ def doctors(request: Request, who: Identity = Depends(allow(*STAFF_VIEW))) -> li
 
 
 @router.get("/queues/{doctor_id}/{day}")
-def queue(doctor_id: str, day: date, request: Request,
+def queue(doctor_id: schemas.PathDoctorId, day: date, request: Request,
           who: Identity = Depends(allow(*STAFF_VIEW))) -> dict:
-    return request.app.state.registry.view(doctor_id, day)
+    return {**request.app.state.registry.view(doctor_id, day), "today": clock.today().isoformat()}
 
 
 @router.get("/predictions/{doctor_id}/{day}")
-def predictions(doctor_id: str, day: date, request: Request,
+def predictions(doctor_id: schemas.PathDoctorId, day: date, request: Request,
                 who: Identity = Depends(allow(*STAFF_VIEW))) -> dict:
     registry = request.app.state.registry
     registry.view(doctor_id, day)                        # 404 for an unknown doctor
@@ -40,33 +40,33 @@ def predictions(doctor_id: str, day: date, request: Request,
     return result
 
 
-def _do(request: Request, who: Identity, doctor_id: str, action: str, body: schemas.Action,
-        **args) -> dict:
+def _do(request: Request, who: Identity, doctor_id: schemas.PathDoctorId, action: str,
+        body: schemas.Action, **args) -> dict:
     return request.app.state.registry.execute(doctor_id, clock.today(), action, args, actor(who),
                                               body.request_id)
 
 
 @router.post("/queues/{doctor_id}/call-next")
-def call_next(doctor_id: str, body: schemas.OnPatient, request: Request,
+def call_next(doctor_id: schemas.PathDoctorId, body: schemas.OnPatient, request: Request,
               who: Identity = Depends(allow(*CARE))) -> dict:
     return _do(request, who, doctor_id, "call_next", body, visit_id=body.visit_id)
 
 
 @router.post("/queues/{doctor_id}/call-out-of-order")
-def call_out_of_order(doctor_id: str, body: schemas.OutOfOrder, request: Request,
+def call_out_of_order(doctor_id: schemas.PathDoctorId, body: schemas.OutOfOrder, request: Request,
                       who: Identity = Depends(allow(*CARE))) -> dict:
     return _do(request, who, doctor_id, "call_out_of_order", body, visit_id=body.visit_id,
                reason=body.reason)
 
 
 @router.post("/queues/{doctor_id}/finish-consultation")
-def finish_consultation(doctor_id: str, body: schemas.OnPatient, request: Request,
+def finish_consultation(doctor_id: schemas.PathDoctorId, body: schemas.OnPatient, request: Request,
                         who: Identity = Depends(allow(*CARE))) -> dict:
     return _do(request, who, doctor_id, "finish_consultation", body, visit_id=body.visit_id)
 
 
 def _simple(path: str, action: str) -> None:
-    def endpoint(doctor_id: str, body: schemas.Action, request: Request,
+    def endpoint(doctor_id: schemas.PathDoctorId, body: schemas.Action, request: Request,
                  who: Identity = Depends(allow(*CARE))) -> dict:
         return _do(request, who, doctor_id, action, body)
     router.add_api_route("/queues/{doctor_id}/" + path, endpoint, methods=["POST"], name=action)

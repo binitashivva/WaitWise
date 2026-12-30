@@ -86,7 +86,12 @@ MATRIX = {
     ("get", "/admin/audit/actions"): (ADMIN, None),
     ("get", "/admin/audit/changes"): (ADMIN, None),
 }
-OPEN = {("post", "/auth/login"), ("get", "/p/{code}")}
+OPEN = {("post", "/auth/login"), ("get", "/p/{code}"), ("get", "/"),
+       ("get", "/patient/{code}")}             # pages, not API: no role check needed
+# /app and /app/{rest} are mounted only when src/frontend/dist exists (so the API still starts
+# without a built frontend); they serve the built SPA, not JSON, so they are not part of the
+# role matrix either way.
+APP_PAGES = {("get", "/app"), ("get", "/app/{rest}")}
 
 
 def url(path: str, doctor="D-CAR-01") -> str:
@@ -97,7 +102,7 @@ def url(path: str, doctor="D-CAR-01") -> str:
 def test_the_matrix_covers_every_endpoint(api):
     found = {(method, path) for path, operations in api.app.openapi()["paths"].items()
              for method in operations}
-    assert found == set(MATRIX) | OPEN
+    assert found - APP_PAGES == set(MATRIX) | OPEN
     assert api.browser().get("/docs").status_code == 404
     assert api.browser().get("/openapi.json").status_code == 404
 
@@ -566,3 +571,116 @@ def test_an_oversized_request_is_refused(api):
     chunked = api.browser().post("/auth/login", content=iter([b"{}"]),
                                  headers={"content-type": "application/json"})
     assert chunked.status_code == 422                # no length to check the size against
+
+
+# ----- Phase 4A: today's hospital date, the idle/auto-refresh header, and stricter 422s --------
+
+def test_today_is_reported_and_moves_at_midnight(api, now):
+    now.set(23, 0)
+    reception = api.person("Reception")
+    logged_in = login(api, "test-reception", PASSWORD)
+    assert logged_in.json()["today"] == str(MONDAY)
+    assert reception.get("/auth/me").json()["today"] == str(MONDAY)
+    assert reception.get(f"/queues/D-CAR-01/{MONDAY}").json()["today"] == str(MONDAY)
+    tomorrow = MONDAY + timedelta(days=1)
+    for minutes, expected in ((25, MONDAY), (25, MONDAY), (25, tomorrow)):   # 23:00 -> 00:15
+        minutes_later(now, minutes)                     # each real GET keeps the session alive
+        assert reception.get("/auth/me").json()["today"] == str(expected)
+    assert reception.get(f"/queues/D-CAR-01/{tomorrow}").json()["today"] == str(tomorrow)
+
+
+def test_auto_refresh_header_does_not_extend_idle_but_real_gets_do(api, now):
+    nurse = api.person("Nurse")
+    for _ in range(6):                                # 6 * 5 min = 30 min, all tagged auto
+        minutes_later(now, 5)
+        response = nurse.client.get("/auth/me", headers={"X-Auto-Refresh": "1"})
+        assert response.status_code == 200             # none of this extended the idle clock
+    minutes_later(now, 5)                              # 35 min since login: idle now, untagged
+    assert nurse.get("/auth/me").status_code == 401
+
+    steady = api.person("Nurse")
+    minutes_later(now, 25)
+    assert steady.get("/auth/me").status_code == 200   # a real (untagged) GET keeps it alive
+    minutes_later(now, 25)
+    assert steady.get("/auth/me").status_code == 200
+
+
+def test_the_auto_refresh_header_is_ignored_on_anything_but_get(api, now):
+    reception = api.person("Reception")
+    for _ in range(7):
+        minutes_later(now, 5)
+        response = reception.client.post("/visits/walk-ins", json={
+            "request_id": request_id(), "doctor_id": "D-CAR-01"},
+            headers={"X-Auto-Refresh": "1"})            # a write, tagged auto by mistake
+        assert response.status_code == 200
+    assert reception.get("/auth/me").status_code == 200  # still alive: writes always count
+
+
+@pytest.mark.parametrize("field,value", [
+    ("username", "ba\x00d"), ("password", "ba\x00d-password"),
+])
+def test_a_nul_byte_in_login_fields_is_refused_cleanly(api, field, value):
+    body = {"username": "test-nurse", "password": PASSWORD, field: value}
+    response = login(api, body["username"], body["password"])
+    assert response.status_code == 422 and code_of(response) == "invalid_request"
+
+
+def test_a_nul_byte_in_a_reason_is_refused_cleanly(api, now):
+    nurse, reception = api.person("Nurse"), api.person("Reception")
+    visit = walk_in(reception)
+    response = nurse.post("/queues/D-CAR-01/call-out-of-order", visit_id=visit["visit_id"],
+                          reason="bad\x00reason")
+    assert response.status_code == 422 and code_of(response) == "invalid_request"
+    assert count(api, QueueAction) == 1                # only the walk-in; nothing else saved
+
+
+@pytest.mark.parametrize("doctor_id", ["D-CAR%0001", "D-CAR-01%00"])
+def test_a_nul_byte_in_a_path_id_is_refused_cleanly(api, now, doctor_id):
+    # %00 is how a real client would send a NUL byte in a path segment.
+    nurse = api.person("Nurse")
+    response = nurse.client.get(f"/queues/{doctor_id}/{MONDAY}")
+    assert response.status_code in (404, 422) and response.status_code != 503
+    assert "\x00" not in response.text
+
+
+@pytest.mark.parametrize("slot", [
+    "9999-12-31T23:59:00+00:00",                        # overflows forward in +05:30
+    "0001-01-01T00:00:00+10:00",                         # underflows backward in +05:30
+])
+def test_an_extreme_booking_with_a_time_zone_is_refused_cleanly(api, slot):
+    reception = api.person("Reception")
+    response = reception.post("/visits/bookings", doctor_id="D-CAR-01", slot=slot)
+    assert response.status_code == 422 and code_of(response) == "invalid_request"
+
+
+def test_an_extreme_booking_without_a_time_zone_is_an_ordinary_rejection(api):
+    reception = api.person("Reception")
+    response = reception.post("/visits/bookings", doctor_id="D-CAR-01", slot="9999-12-31T10:00:00")
+    assert response.status_code == 409 and "14 days" in response.text    # no overflow, no crash
+
+
+def test_root_redirects_to_the_app(api):
+    response = api.browser().get("/", follow_redirects=False)
+    assert response.status_code in (302, 307) and response.headers["location"] == "/app/"
+
+
+def test_the_patient_page_placeholder_needs_no_login_and_never_echoes_the_code(api):
+    response = api.browser().get("/patient/some-code-value")
+    assert response.status_code == 200
+    assert "text/html" in response.headers["content-type"]
+    assert "some-code-value" not in response.text
+
+
+def test_a_nul_byte_in_the_app_path_is_refused_cleanly(api):
+    # %00 is how a real client would send a NUL byte in a path segment; the frontend's SPA
+    # fallback route must not crash resolving it into a filesystem path.
+    response = api.browser().get("/app/%00")
+    assert response.status_code == 404
+    assert "\x00" not in response.text
+
+
+def test_pages_carry_a_strict_content_security_policy(api):
+    for path in ("/", "/patient/x"):
+        response = api.browser().get(path, follow_redirects=False)
+        csp = response.headers.get("content-security-policy")
+        assert csp and "default-src 'self'" in csp and "frame-ancestors 'none'" in csp

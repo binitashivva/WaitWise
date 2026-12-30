@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, Request
 
 from src.backend import clock, patient_link, schemas
 from src.backend.auth import Identity
-from src.backend.routes.common import actor, allow
+from src.backend.routes.common import ApiError, actor, allow
 
 router = APIRouter()
 reception = allow("Reception")
@@ -35,12 +35,15 @@ def walk_in(body: schemas.WalkIn, request: Request, who: Identity = Depends(rece
 
 @router.post("/visits/bookings")
 def book(body: schemas.Booking, request: Request, who: Identity = Depends(reception)) -> dict:
-    slot = body.slot if body.slot.tzinfo is None else clock.from_db(body.slot)
+    try:
+        slot = body.slot if body.slot.tzinfo is None else clock.from_db(body.slot)
+    except OverflowError:
+        raise ApiError(422, "invalid_request", "the slot is out of range") from None
     return _add(request, who, slot.date(), "book_online", body, slot=slot.isoformat())
 
 
 def _on_visit(path: str, action: str) -> None:
-    def endpoint(visit_id: str, body: schemas.Action, request: Request,
+    def endpoint(visit_id: schemas.PathVisitId, body: schemas.Action, request: Request,
                  who: Identity = Depends(reception)) -> dict:
         registry = request.app.state.registry
         doctor_id, day, _ = registry.locate(visit_id)
@@ -56,7 +59,7 @@ _on_visit("restore-no-show", "restore_no_show")
 
 
 @router.post("/visits/{visit_id}/new-link")
-def new_link(visit_id: str, body: schemas.Action, request: Request,
+def new_link(visit_id: schemas.PathVisitId, body: schemas.Action, request: Request,
              who: Identity = Depends(reception)) -> dict:
     version = request.app.state.registry.new_link(visit_id, actor(who), body.request_id)
     return {"visit_id": visit_id, "patient_link": _link(request, visit_id, version)}
