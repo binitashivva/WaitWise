@@ -1,0 +1,67 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import { http, HttpResponse } from "msw";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { App } from "./App";
+import { server } from "./test/server";
+import { DOCTORS, IDENTITY_DOCTOR, IDENTITY_NURSE, IDENTITY_RECEPTION } from "./test/fixtures";
+
+function renderApp() {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <App />
+    </QueryClientProvider>,
+  );
+}
+
+async function signIn(username: string) {
+  const user = userEvent.setup();
+  await screen.findByLabelText(/username/i);
+  await user.type(screen.getByLabelText(/username/i), username);
+  await user.type(screen.getByLabelText(/password/i), "whatever-12345");
+  await user.click(screen.getByRole("button", { name: /sign in/i }));
+}
+
+describe("App role-based routing", () => {
+  it("shows the login page when signed out, then the Reception screen for a Reception login", async () => {
+    server.use(http.get("/auth/me", () => new HttpResponse(null, { status: 401 })));
+    renderApp();
+
+    await screen.findByText(/staff sign-in/i);
+
+    server.use(http.post("/auth/login", () => HttpResponse.json(IDENTITY_RECEPTION)));
+    await signIn("test-reception");
+
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Reception" })).toBeInTheDocument());
+  });
+
+  it("routes a Nurse login to the shared Care screen", async () => {
+    server.use(
+      http.get("/auth/me", () => new HttpResponse(null, { status: 401 })),
+      http.post("/auth/login", () => HttpResponse.json(IDENTITY_NURSE)),
+      http.get("/doctors", () => HttpResponse.json(DOCTORS)),
+    );
+    renderApp();
+    await screen.findByText(/staff sign-in/i);
+    await signIn("test-nurse");
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Nurse" })).toBeInTheDocument());
+  });
+
+  it("routes a Doctor login to the shared Care screen, scoped to their own doctor_id", async () => {
+    server.use(
+      http.get("/auth/me", () => new HttpResponse(null, { status: 401 })),
+      http.post("/auth/login", () => HttpResponse.json(IDENTITY_DOCTOR)),
+      http.get("/doctors", () => HttpResponse.json([DOCTORS[0]])),
+    );
+    renderApp();
+    await screen.findByText(/staff sign-in/i);
+    await signIn("test-doctor");
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { level: 1, name: "Doctor" })).toBeInTheDocument(),
+    );
+    expect(screen.getByText(/D-CAR-01/)).toBeInTheDocument();
+    expect(screen.queryByRole("combobox")).not.toBeInTheDocument(); // no doctor picker for a Doctor
+  });
+});

@@ -112,8 +112,9 @@ class Accounts:
         except (Argon2Error, InvalidHashError):
             return False
 
-    def identify(self, token: str | None) -> Identity | None:
-        """The user of a live session (which this use keeps from going idle), else None."""
+    def identify(self, token: str | None, real: bool = True) -> Identity | None:
+        """The user of a live session. `real`: whether this use should reset the idle clock (an
+        automatic background poll should not)."""
         if not token:
             return None
         now = clock.to_db(clock.now())
@@ -126,7 +127,8 @@ class Accounts:
             user = session.get(User, row.user_id)
             if user is None or not user.active:
                 return None
-            row.last_seen_at = now
+            if real:
+                row.last_seen_at = now
             return Identity(user.id, user.username, user.role, user.doctor_id, csrf_for(token))
 
     def logout(self, token: str) -> None:

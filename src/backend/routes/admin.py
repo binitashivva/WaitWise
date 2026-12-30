@@ -48,18 +48,20 @@ def create_doctor(body: schemas.NewDoctor, request: Request,
 
 
 @router.patch("/admin/doctors/{doctor_id}")
-def change_doctor(doctor_id: str, body: schemas.DoctorChange, request: Request,
+def change_doctor(doctor_id: schemas.PathDoctorId, body: schemas.DoctorChange, request: Request,
                   who: Identity = Depends(admin)) -> dict:
     return request.app.state.admin.set_doctor_active(who.user_id, doctor_id, body.active)
 
 
 @router.get("/admin/schedules/{doctor_id}")
-def schedule(doctor_id: str, request: Request, who: Identity = Depends(admin)) -> dict:
+def schedule(doctor_id: schemas.PathDoctorId, request: Request,
+            who: Identity = Depends(admin)) -> dict:
     return request.app.state.admin.schedule(doctor_id)
 
 
 @router.put("/admin/schedules/{doctor_id}/weekly/{weekday}")
-def set_weekly(doctor_id: str, weekday: Weekday, body: schemas.ScheduleChange, request: Request,
+def set_weekly(doctor_id: schemas.PathDoctorId, weekday: Weekday, body: schemas.ScheduleChange,
+               request: Request,
                who: Identity = Depends(admin)) -> dict:
     hours = body.hours and body.hours.model_dump(mode="json")
     kept = request.app.state.registry.set_weekly_hours(doctor_id, weekday, hours, actor(who),
@@ -68,7 +70,8 @@ def set_weekly(doctor_id: str, weekday: Weekday, body: schemas.ScheduleChange, r
 
 
 @router.put("/admin/schedules/{doctor_id}/dates/{day}")
-def set_date(doctor_id: str, day: date, body: schemas.ScheduleChange, request: Request,
+def set_date(doctor_id: schemas.PathDoctorId, day: date, body: schemas.ScheduleChange,
+            request: Request,
              who: Identity = Depends(admin)) -> dict:
     hours = body.hours and body.hours.model_dump(mode="json")
     request.app.state.registry.set_schedule(doctor_id, day, hours, actor(who), body.request_id)

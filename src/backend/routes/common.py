@@ -11,6 +11,7 @@ from src.backend.queue_registry import Actor
 
 COOKIE = "waitwise_session"
 CSRF_HEADER = "X-CSRF-Token"
+AUTO_REFRESH_HEADER = "X-Auto-Refresh"
 STAFF_VIEW = ("Reception", "Nurse", "Doctor")
 CARE = ("Nurse", "Doctor")
 
@@ -22,8 +23,12 @@ class ApiError(Exception):
 
 
 def signed_in(request: Request) -> Identity:
-    """A live session, and for anything that changes data, its CSRF token."""
-    who = request.app.state.accounts.identify(request.cookies.get(COOKIE))
+    """A live session, and for anything that changes data, its CSRF token. A GET carrying the
+    auto-refresh header is a background poll and does not count as user activity; the header is
+    ignored on anything else, so a write always keeps the session alive."""
+    automatic = (request.method in ("GET", "HEAD")
+                and AUTO_REFRESH_HEADER in request.headers)
+    who = request.app.state.accounts.identify(request.cookies.get(COOKIE), real=not automatic)
     if who is None:
         raise ApiError(401, "not_logged_in", "log in to continue")
     if request.method not in ("GET", "HEAD"):

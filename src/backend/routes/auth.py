@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Request, Response
 
-from src.backend import schemas
+from src.backend import clock, schemas
 from src.backend.auth import Identity, LoginFailed, TooManyAttempts
 from src.backend.routes.common import COOKIE, ApiError, signed_in
 
@@ -42,4 +42,4 @@ def me(who: Identity = Depends(signed_in)) -> dict:
 
 def _who(who: Identity) -> dict:
     return {"username": who.username, "role": who.role, "doctor_id": who.doctor_id,
-            "csrf_token": who.csrf_token}
+            "csrf_token": who.csrf_token, "today": clock.today().isoformat()}

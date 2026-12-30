@@ -24,7 +24,7 @@ from src.backend.auth import Accounts
 from src.backend.queue_registry import (NotFound, QueueRegistry, RequestIdReused, SaveFailed,
                                         Unavailable)
 from src.backend.refresh import Refresher
-from src.backend.routes import admin, auth, patient, queues, visits
+from src.backend.routes import admin, auth, pages, patient, queues, visits
 from src.backend.routes.common import ApiError
 from src.data.generator import load_config
 
@@ -34,11 +34,14 @@ MAX_BODY_BYTES = 64 * 1024
 HOSTS = ["127.0.0.1", "localhost"]
 NO_TELEMETRY = {"tracing": False, "metrics": False, "logs": False, "operation_spans": False,
                 "auto_configure": False}
+CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; "
+      "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
-           "X-Content-Type-Options": "nosniff"}
+           "X-Content-Type-Options": "nosniff", "Content-Security-Policy": CSP}
 QUERY_ALLOWED = {"/admin/audit/actions": {"before_id", "limit"},
                  "/admin/audit/changes": {"before_id", "limit"}}
 NO_BODY = {"/auth/logout"}
+PAGE_PREFIXES = ("/app", "/patient")              # browser-navigated pages, not the JSON API
 
 
 def _error(status: int, code: str, message: str, **extra) -> JSONResponse:
@@ -73,8 +76,9 @@ def create_app(engine, service, link_secret: str, cfg: dict | None = None,
     app.state.admin = Administration(
         registry, list(load_config(settings.DATA_CONFIG)["specialties"]))
     app.state.link_secret = secret
-    for module in (auth, queues, visits, admin, patient):
+    for module in (auth, queues, visits, admin, patient, pages):
         app.include_router(module.router)
+    pages.mount_frontend(app)
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
@@ -133,7 +137,8 @@ def _refusal(request: Request) -> JSONResponse | None:
     """Unknown query parameters, oversized bodies, and bodies where none is expected. Done
     here so that these answers have the usual shape and headers."""
     path = request.url.path
-    if set(request.query_params) - QUERY_ALLOWED.get(path, set()):
+    if path != "/" and not path.startswith(PAGE_PREFIXES) \
+            and set(request.query_params) - QUERY_ALLOWED.get(path, set()):
         return _error(422, "invalid_request", "unknown query parameter")
     length = request.headers.get("content-length", "0")
     if "transfer-encoding" in request.headers or not length.isdigit():
