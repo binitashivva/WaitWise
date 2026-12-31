@@ -25,7 +25,7 @@ export type VisitAnswer =
   | { kind: "offline" };
 
 export function codeFromPath(path: string): string | null {
-  return /^\/patient\/([A-Za-z0-9_-]{1,64})$/.exec(path)?.[1] ?? null;
+  return /^\/patient\/([A-Za-z0-9_-]{1,64})\/?$/.exec(path)?.[1] ?? null;
 }
 
 export async function fetchVisit(code: string, signal: AbortSignal): Promise<VisitAnswer> {

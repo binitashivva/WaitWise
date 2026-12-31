@@ -32,12 +32,12 @@ def root() -> RedirectResponse:
     return RedirectResponse("/app/")
 
 
-@router.get("/patient/{code}")
-def patient_page(code: str) -> HTMLResponse:
-    """The same page for everyone: its script reads the code from the address and asks
-    GET /p/{code}. `code` is never read, stored or logged here (the access log records only this
-    path template), and no session is looked at, so a staff cookie has no effect."""
-    del code
+@router.get("/patient/{rest:path}")
+def patient_page() -> HTMLResponse:
+    """The same page for every address under /patient/: its script reads the code from the
+    address and asks GET /p/{code}, or says the link is not valid. The address is never read,
+    stored or logged here (the access log records only the path template), and no session is
+    looked at, so a staff cookie has no effect."""
     page = DIST / "patient.html"
     return HTMLResponse(page.read_text(encoding="utf-8") if page.is_file() else _NOT_BUILT)
 

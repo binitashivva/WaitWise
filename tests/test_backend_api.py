@@ -88,7 +88,7 @@ MATRIX = {
     ("get", "/admin/audit/changes"): (ADMIN, None),
 }
 OPEN = {("post", "/auth/login"), ("get", "/p/{code}"), ("get", "/"),
-       ("get", "/patient/{code}")}             # pages, not API: no role check needed
+       ("get", "/patient/{rest}")}             # pages, not API: no role check needed
 # /app and /app/{rest} are mounted only when src/frontend/dist exists (so the API still starts
 # without a built frontend); they serve the built SPA, not JSON, so they are not part of the
 # role matrix either way.
@@ -738,3 +738,16 @@ def test_patient_routes_neither_extend_nor_end_a_staff_session(api, now, ending)
     else:
         now.set(9, 29)
         assert reception.get("/auth/me").status_code == 200
+
+
+# ----- Phase 4B Part B -------------------------------------------------------------------------
+
+@pytest.mark.parametrize("path", ["/patient/abc/", "/patient/", "/patient/a/b",
+                                  "/patient/abc%20def", "/patient/" + "x" * 200])
+def test_every_address_under_patient_gets_the_page_not_json(api, monkeypatch, tmp_path, path):
+    monkeypatch.setattr(pages, "DIST", tmp_path)
+    (tmp_path / "patient.html").write_text("<!doctype html><p>built patient page</p>", "utf-8")
+    response = api.browser().get(path, follow_redirects=False)
+    assert response.status_code == 200 and "built patient page" in response.text
+    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["referrer-policy"] == "no-referrer"

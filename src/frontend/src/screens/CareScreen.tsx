@@ -125,6 +125,7 @@ export function CareScreen() {
     : `Doctor: ${queue?.doctor_status ?? "—"}`;
   /** Why nobody is next, from what the server says; the order itself is never worked out here. */
   function nobodyNextReason(): string {
+    if (queue?.on_emergency) return "The doctor is with an emergency.";
     if (queue?.doctor_status === "Unavailable") {
       return "Nobody can be called: the doctor is unavailable.";
     }

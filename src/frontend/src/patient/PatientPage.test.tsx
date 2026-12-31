@@ -121,6 +121,13 @@ describe("PatientPage", () => {
     expect(codeFromPath(`/patient/${CODE}`)).toBe(CODE);
   });
 
+  it("reads the code with a slash at the end, and nothing else under /patient/", () => {
+    expect(codeFromPath(`/patient/${CODE}/`)).toBe(CODE);
+    for (const path of ["/patient/", "/patient/a/b", `/patient/${CODE}//`]) {
+      expect(codeFromPath(path)).toBeNull();
+    }
+  });
+
   it.each([
     ["a network error", offline],
     ["a 503", () => fetchMock.mockImplementation(async () => json({}, 503))],

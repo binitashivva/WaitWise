@@ -289,3 +289,20 @@ describe("CareScreen", () => {
     expect(await screen.findByRole("button", { name: /call out of order/i })).toBeInTheDocument();
   });
 });
+
+describe("CareScreen during an emergency", () => {
+  it.each([
+    ["patients waiting", { visits: TWO_WAITING.visits }],
+    ["nobody waiting", { visits: [] }],
+    ["another emergency pending", { visits: [], emergencies_pending: 1 }],
+  ])("says the doctor is with an emergency, with %s", async (_name, extra) => {
+    asNurse();
+    server.use(http.get("/queues/:doctorId/:day", () => HttpResponse.json({
+      ...EMPTY_QUEUE, on_emergency: true, doctor_status: "Emergency", ...extra,
+    })));
+    renderWithProviders(<CareScreen />);
+
+    expect(await screen.findByText("The doctor is with an emergency.")).toBeInTheDocument();
+    expect(screen.queryByText(/not decided yet|nobody is waiting/i)).not.toBeInTheDocument();
+  });
+});
