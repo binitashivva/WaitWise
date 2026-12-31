@@ -255,4 +255,37 @@ describe("CareScreen", () => {
     await user.click(await screen.findByRole("button", { name: /mark available/i }));
     expect(screen.getByText("Patients can be called in again.")).toBeInTheDocument();
   });
+
+  // ----- Phase 4B: why nobody is next ---------------------------------------------------------
+
+  const waitingEarly = {
+    visit_id: "V-5", token_number: 5, patient_type: "New", appointment_type: "Online" as const,
+    booked_time: "2026-12-29T10:30:00", arrived_at: "2026-12-29T09:00:00",
+    status: "waiting" as const, no_show_flagged: false, patients_ahead: 0,
+  };
+
+  it.each([
+    [{ doctor_status: "Unavailable" }, "Nobody can be called: the doctor is unavailable."],
+    [{ doctor_status: "Off shift" }, "Nobody can be called: the shift has not started yet."],
+    [{ doctor_status: "Break", visits: [waitingEarly] },
+      "The doctor is on a break. Nobody is next until it ends."],
+    [{ visits: [waitingEarly], next_due: { visit_id: "V-5", token_number: 5,
+      booked_time: "2026-12-29T10:30:00" } },
+      "Nobody is due yet: token 5 is booked for 10:30."],
+    [{}, "Nobody is waiting."],
+  ])("explains why nobody is next: %j", async (changes, message) => {
+    asNurse();
+    server.use(http.get("/queues/:doctorId/:day", () =>
+      HttpResponse.json({ ...EMPTY_QUEUE, ...changes })));
+    renderWithProviders(<CareScreen />);
+    expect(await screen.findByText(message)).toBeInTheDocument();
+  });
+
+  it("still offers Call out of order during a break", async () => {
+    asNurse();
+    server.use(http.get("/queues/:doctorId/:day", () =>
+      HttpResponse.json({ ...EMPTY_QUEUE, doctor_status: "Break", visits: [waitingEarly] })));
+    renderWithProviders(<CareScreen />);
+    expect(await screen.findByRole("button", { name: /call out of order/i })).toBeInTheDocument();
+  });
 });

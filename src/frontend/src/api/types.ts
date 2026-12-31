@@ -44,10 +44,13 @@ export interface QueueView {
   doctor_status: string | null;
   current_visit_id: string | null;
   next_visit_id: string | null;
+  /** Set when nobody is next only because everyone waiting is early for their slot. */
+  next_due: { visit_id: string; token_number: number; booked_time: string } | null;
   emergencies_pending: number;
   on_emergency: boolean;
   visits: QueueVisit[];
   today: string;
+  last_bookable_day: string;
 }
 
 export type EstimateMethod = "model" | "rule_based" | "unavailable";

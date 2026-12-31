@@ -142,3 +142,18 @@ describe("sign-out that the server never confirms", () => {
     expect(screen.queryByText(/not signed out yet/i)).not.toBeInTheDocument();
   });
 });
+
+describe("sign-out that the server refuses", () => {
+  it("says so and stays signed in", async () => {
+    signedInAsReception();
+    server.use(http.post("/auth/logout", () => HttpResponse.json(
+      errorBody("csrf", "the security token is missing or wrong"), { status: 403 })));
+    renderApp();
+    await screen.findByRole("heading", { name: "Reception" });
+    await userEvent.setup().click(screen.getByRole("button", { name: /sign out/i }));
+
+    await screen.findByText(/did not sign you out: the security token is missing or wrong/i);
+    expect(screen.getByRole("heading", { name: "Reception" })).toBeInTheDocument();
+    expect(screen.queryByLabelText(/username/i)).not.toBeInTheDocument();
+  });
+});

@@ -10,6 +10,8 @@ interface QueueTableProps {
   outOfDate: boolean;
   computedAt: string | null;
   currentVisitId: string | null;
+  /** A future day has no queue order or estimates yet. */
+  bookingsOnly?: boolean;
   renderActions?: (visit: QueueVisit) => React.ReactNode;
 }
 
@@ -30,6 +32,7 @@ export function QueueTable({
   outOfDate,
   computedAt,
   currentVisitId,
+  bookingsOnly = false,
   renderActions,
 }: QueueTableProps) {
   if (visits.length === 0) {
@@ -44,8 +47,8 @@ export function QueueTable({
           <th>Type</th>
           <th>Booked</th>
           <th>Status</th>
-          <th>Ahead</th>
-          <th>Estimated start</th>
+          {!bookingsOnly && <th>Ahead</th>}
+          {!bookingsOnly && <th>Estimated start</th>}
           {renderActions && <th>Actions</th>}
         </tr>
       </thead>
@@ -67,17 +70,21 @@ export function QueueTable({
               {STATUS_LABEL[visit.status]}
               {visit.no_show_flagged && <span className="tag tag-no-show">no-show flagged</span>}
             </td>
-            <td>{visit.patients_ahead ?? "—"}</td>
-            <td data-testid="estimate">
-              <EstimateCell
-                row={predictionsByVisit.get(visit.visit_id)}
-                isWaiting={visit.status === "waiting"}
-                isLoading={predictionsLoading}
-                isFetching={predictionsFetching}
-                outOfDate={outOfDate}
-                computedAt={computedAt}
-              />
-            </td>
+            {!bookingsOnly && (
+              <>
+                <td>{visit.patients_ahead ?? "—"}</td>
+                <td data-testid="estimate">
+                  <EstimateCell
+                    row={predictionsByVisit.get(visit.visit_id)}
+                    isWaiting={visit.status === "waiting"}
+                    isLoading={predictionsLoading}
+                    isFetching={predictionsFetching}
+                    outOfDate={outOfDate}
+                    computedAt={computedAt}
+                  />
+                </td>
+              </>
+            )}
             {renderActions && <td className="actions-cell">{renderActions(visit)}</td>}
           </tr>
         ))}

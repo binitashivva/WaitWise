@@ -29,3 +29,9 @@ export function formatDate(value: string | null | undefined): string {
   const weekday = WEEKDAYS[new Date(Date.UTC(year, month - 1, day)).getUTCDay()];
   return `${weekday} ${day} ${MONTHS[month - 1]} ${year}`;
 }
+
+/** "2026-12-30" plus 2 -> "2027-01-01": calendar arithmetic on a date from the server. */
+export function addDays(day: string, days: number): string {
+  const [year, month, date] = day.split("-").map(Number);
+  return new Date(Date.UTC(year, month - 1, date + days)).toISOString().slice(0, 10);
+}

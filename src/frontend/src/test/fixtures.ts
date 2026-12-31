@@ -35,10 +35,12 @@ export const EMPTY_QUEUE: QueueView = {
   doctor_status: "Available",
   current_visit_id: null,
   next_visit_id: null,
+  next_due: null,
   emergencies_pending: 0,
   on_emergency: false,
   visits: [],
   today: "2026-12-29",
+  last_bookable_day: "2027-01-12",
 };
 
 export const QUEUE_WITH_PATIENTS: QueueView = {

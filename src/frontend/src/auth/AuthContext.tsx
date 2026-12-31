@@ -13,6 +13,8 @@ interface AuthState {
   /** The server never confirmed a sign-out (a dropped connection): the person is still signed
    * in as far as anyone can tell, so patient data must stay hidden until logout() succeeds. */
   signOutFailed: boolean;
+  /** The server answered a sign-out with a refusal: its message. The person is still signed in. */
+  signOutRefused: string | null;
   setToday: (today: string) => void;
   login: (username: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
@@ -26,6 +28,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [expired, setExpired] = useState(false);
   const [signOutFailed, setSignOutFailed] = useState(false);
+  const [signOutRefused, setSignOutRefused] = useState<string | null>(null);
 
   const adopt = useCallback((next: Identity | null) => {
     setCsrfToken(next?.csrf_token ?? null);
@@ -37,6 +40,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     function onExpired() {
       setExpired(true);
       setSignOutFailed(false);
+      setSignOutRefused(null);
       queryClient.clear();
       adopt(null);
     }
@@ -68,12 +72,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       queryClient.clear(); // never keep another user's cached screen data
       setExpired(false);
       setSignOutFailed(false);
+      setSignOutRefused(null);
       adopt(next);
     },
     [adopt],
   );
 
   const logout = useCallback(async () => {
+    setSignOutRefused(null);
     try {
       await api.logout();
     } catch (error) {
@@ -81,6 +87,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // still signed in as far as anyone can tell; only an unknown result gets the notice.
       if (!(error instanceof ApiError && error.status === 401)) {
         if (error instanceof UnknownResultError) setSignOutFailed(true);
+        else if (error instanceof ApiError) setSignOutRefused(error.message);
         return;
       }
     }
@@ -100,6 +107,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         today,
         expired,
         signOutFailed,
+        signOutRefused,
         setToday: setTodayState,
         login,
         logout,

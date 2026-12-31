@@ -9,6 +9,7 @@ import { Banner } from "../components/Banner";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { QueueTable } from "../components/QueueTable";
 import { TopBar } from "../components/TopBar";
+import { clockTime } from "../lib/format";
 import type { Doctor } from "../api/types";
 
 type Pending =
@@ -122,6 +123,24 @@ export function CareScreen() {
   const doctorStatusLabel = currentVisit
     ? `Doctor: with token ${currentVisit.token_number}`
     : `Doctor: ${queue?.doctor_status ?? "—"}`;
+  /** Why nobody is next, from what the server says; the order itself is never worked out here. */
+  function nobodyNextReason(): string {
+    if (queue?.doctor_status === "Unavailable") {
+      return "Nobody can be called: the doctor is unavailable.";
+    }
+    if (queue?.doctor_status === "Off shift") {
+      return "Nobody can be called: the shift has not started yet.";
+    }
+    if (queue?.doctor_status === "Break") {
+      return "The doctor is on a break. Nobody is next until it ends.";
+    }
+    if (queue?.next_due) {
+      const { token_number, booked_time } = queue.next_due;
+      return `Nobody is due yet: token ${token_number} is booked for ${clockTime(booked_time)}.`;
+    }
+    return waitingVisits.length === 0 ? "Nobody is waiting." : "Next: not decided yet";
+  }
+
   const nextVisit = queue?.visits.find((v) => v.visit_id === queue.next_visit_id);
   const nextLabel = queue?.next_visit_id
     ? `Next: token ${nextVisit?.token_number ?? queue.next_visit_id}`
@@ -129,7 +148,7 @@ export function CareScreen() {
       ? "Next: decided after this consultation"
       : queue && queue.emergencies_pending > 0 && !queue.on_emergency
         ? "Next: emergency first"
-        : "Next: not decided yet";
+        : nobodyNextReason();
   const emergencyLabel = queue && queue.emergencies_pending > 0
     ? `${queue.emergencies_pending} ${queue.emergencies_pending === 1 ? "emergency" : "emergencies"} waiting`
     : null;
