@@ -77,6 +77,7 @@ MATRIX = {
     ("post", "/admin/users"): (ADMIN, {"username": "made-up", "password": PASSWORD,
                                        "role": "Nurse"}),
     ("patch", "/admin/users/{user_id}"): (ADMIN, {"active": True}),
+    ("get", "/admin/specialties"): (ADMIN, None),
     ("get", "/admin/doctors"): (ADMIN, None),
     ("post", "/admin/doctors"): (ADMIN, {"doctor_id": "D-CAR-09",
                                          "specialization": "Cardiology"}),
@@ -751,3 +752,43 @@ def test_every_address_under_patient_gets_the_page_not_json(api, monkeypatch, tm
     assert response.status_code == 200 and "built patient page" in response.text
     assert response.headers["cache-control"] == "no-store"
     assert response.headers["referrer-policy"] == "no-referrer"
+
+
+def test_the_admin_can_list_the_specialties(api):
+    assert api.person("Admin").get("/admin/specialties").json() == [
+        "Cardiology", "Gynecology", "Oncology"]
+
+
+def test_the_history_gives_token_numbers_and_local_times(api, now):
+    now.set(9, 0)
+    admin, reception, nurse = (api.person(r) for r in ("Admin", "Reception", "Nurse"))
+    booked = reception.ok("/visits/bookings", doctor_id="D-CAR-01", patient_type=None,
+                          slot=f"{MONDAY}T09:30:00")
+    walk_in(reception)
+    reception.ok(f"/visits/{booked['visit_id']}/new-link")
+    now.set(10, 5)                                       # past the 30-minute no-show limit
+    admin, nurse = api.person("Admin"), api.person("Nurse")    # sessions idle out
+    nurse.ok("/queues/D-CAR-01/emergencies/report")      # an action that flags on the way
+    api.registry.refresh_today()
+
+    actions = {a["action"]: a for a in admin.get("/admin/audit/actions").json()}
+    assert actions["book_online"]["token_number"] == 1
+    assert actions["book_online"]["booked_time"] == f"{MONDAY}T09:30:00"
+    assert actions["register_walk_in"]["token_number"] == 2
+    assert [a["no_show_flagged"] for a in actions.values() if a["no_show_flagged"]] == [[1]]
+    link = next(c for c in admin.get("/admin/audit/changes").json() if c["action"] == "new_link")
+    assert (link["token_number"], link["doctor_id"], link["date"]) == (1, "D-CAR-01",
+                                                                      str(MONDAY))
+
+
+def test_the_history_gives_changed_hours_in_hospital_time(api, now):
+    now.set(8, 0)
+    admin, reception = api.person("Admin"), api.person("Reception")
+    walk_in(reception)
+    body = {"request_id": "api-hours-history-1", "hours": HOURS}
+    assert admin.client.put(f"/admin/schedules/D-CAR-01/dates/{MONDAY}",
+                            json=body).status_code == 200
+    changed = admin.get("/admin/audit/actions").json()[0]
+    assert changed["action"] == "change_schedule" and changed["hours"] == {
+        "shift_start": HOURS["shift_start"], "shift_end": HOURS["shift_end"],
+        "breaks": [list(pair) for pair in HOURS["breaks"]]}
