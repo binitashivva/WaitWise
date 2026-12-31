@@ -39,6 +39,7 @@ DEMO_ACCOUNTS = {                      # made-up logins; never real credentials
     "Reception": ("demo-reception", "Demo-Reception-Pw1"),
     "Nurse": ("demo-nurse", "Demo-Nurse-Pw1"),
     "Doctor": ("demo-doctor", "Demo-Doctor-Pw1"),
+    "Admin": ("demo-admin", "Demo-Admin-Pw1"),
 }
 _ids = itertools.count(1)
 
