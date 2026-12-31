@@ -1,0 +1,70 @@
+body {
+  margin: 0;
+  font-family: system-ui, sans-serif;
+  font-size: 1.125rem;
+  line-height: 1.5;
+  color: #1c1e21;
+  background: #f5f6f8;
+}
+
+.patient {
+  max-width: 30rem;
+  margin: 0 auto;
+  padding: 1rem;
+  overflow-wrap: anywhere;
+}
+
+.patient h1 {
+  font-size: 1.35rem;
+}
+
+.token strong {
+  display: block;
+  font-size: 3.5rem;
+  line-height: 1.1;
+}
+
+.estimate-box {
+  background: #fff;
+  border: 1px solid #d8dadf;
+  border-radius: 12px;
+  padding: 0.5rem 1rem;
+}
+
+.estimate-box h2 {
+  margin: 0.5rem 0 0;
+  font-size: 1rem;
+}
+
+.range {
+  margin: 0.25rem 0;
+  font-size: 1.9rem;
+  font-weight: 700;
+}
+
+.rough {
+  background: #fff4d6;
+  border-radius: 8px;
+  padding: 0.5rem;
+}
+
+.updated {
+  color: #606770;
+  font-size: 0.95rem;
+}
+
+.patient button {
+  width: 100%;
+  min-height: 3rem;
+  font: inherit;
+  border: 1px solid #1a73e8;
+  border-radius: 8px;
+  background: #1a73e8;
+  color: #fff;
+}
+
+.patient button:disabled {
+  background: #ececec;
+  border-color: #d8d8d8;
+  color: #8a8d91;
+}
