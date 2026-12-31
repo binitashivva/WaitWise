@@ -10,6 +10,7 @@ from sqlalchemy import func, select
 
 from src.backend.models import (AdminAudit, QueueAction, ScheduleOverride, Session, User,
                                 VisitRow)
+from src.backend.routes import pages
 from tests.api_support import (ACCOUNTS, PASSWORD, Person, api, request_id)  # noqa: F401
 from tests.backend_support import (MONDAY, db_url, engine, minutes_later, now,  # noqa: F401
                                    service)
@@ -684,3 +685,56 @@ def test_pages_carry_a_strict_content_security_policy(api):
         response = api.browser().get(path, follow_redirects=False)
         csp = response.headers.get("content-security-policy")
         assert csp and "default-src 'self'" in csp and "frame-ancestors 'none'" in csp
+
+
+# ----- Phase 4B Part A -------------------------------------------------------------------------
+
+def test_the_queue_says_the_last_bookable_day_and_who_is_next_due(api, now):
+    now.set(9, 5)
+    reception = api.person("Reception")
+    booked = reception.ok("/visits/bookings", doctor_id="D-CAR-01", patient_type=None,
+                          slot=f"{MONDAY}T10:30:00")
+    queue = reception.get(f"/queues/D-CAR-01/{MONDAY}").json()
+    assert queue["last_bookable_day"] == "2027-01-11"
+    assert queue["next_due"] is None                                  # not arrived yet
+    reception.ok(f"/visits/{booked['visit_id']}/arrive")
+    queue = reception.get(f"/queues/D-CAR-01/{MONDAY}").json()
+    assert queue["next_visit_id"] is None
+    assert queue["next_due"] == {"visit_id": booked["visit_id"], "token_number": 1,
+                                 "booked_time": f"{MONDAY}T10:30:00"}
+
+
+def test_the_patient_page_is_the_built_file_or_a_plain_notice(api, monkeypatch, tmp_path):
+    monkeypatch.setattr(pages, "DIST", tmp_path)
+    missing = api.browser().get("/patient/abc")
+    assert missing.status_code == 200 and "ask the reception desk" in missing.text
+    (tmp_path / "patient.html").write_text("<!doctype html><p>built patient page</p>", "utf-8")
+    built = api.browser().get("/patient/abc")
+    assert "built patient page" in built.text
+    assert built.headers["cache-control"] == "no-store"
+    assert built.headers["referrer-policy"] == "no-referrer"
+    assert "default-src 'self'" in built.headers["content-security-policy"]
+
+
+def test_the_patient_code_is_not_logged(api, caplog):
+    with caplog.at_level("INFO"):
+        api.browser().get("/patient/very-secret-code")
+        api.browser().get("/p/very-secret-code")
+    ours = [r.getMessage() for r in caplog.records if r.name.startswith("waitwise")]
+    assert ours and not any("very-secret-code" in message for message in ours)
+
+
+@pytest.mark.parametrize("ending", ["idle", "still signed in"])
+def test_patient_routes_neither_extend_nor_end_a_staff_session(api, now, ending):
+    now.set(9, 0)
+    reception = api.person("Reception")
+    link = reception.ok("/visits/walk-ins", doctor_id="D-CAR-01")["patient_link"]
+    now.set(9, 25)
+    assert reception.client.get(f"/patient/{link.removeprefix('/p/')}").status_code == 200
+    assert reception.client.get(link).status_code == 200            # with the staff cookie
+    if ending == "idle":
+        now.set(9, 35)                    # 35 minutes after the last staff request
+        assert reception.get("/auth/me").status_code == 401
+    else:
+        now.set(9, 29)
+        assert reception.get("/auth/me").status_code == 200

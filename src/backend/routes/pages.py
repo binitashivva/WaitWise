@@ -1,4 +1,4 @@
-"""The pages: the built staff app under /app, and the 4B patient page's placeholder.
+"""The pages: the built staff app under /app, and the patient page.
 
 These are not the JSON API: they return HTML (or files from the frontend's build) for a
 browser to load directly. Keeping them in their own module keeps the API routers API-only.
@@ -17,11 +17,11 @@ log = logging.getLogger(__name__)
 
 DIST = ROOT / "src" / "frontend" / "dist"
 
-_COMING_SOON = """<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>WaitWise</title></head>
+_NOT_BUILT = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Your visit - WaitWise</title></head>
 <body><main>
-<h1>Coming soon</h1>
-<p>This page is not ready yet. Please ask the reception desk about your waiting status.</p>
+<h1>Page not available</h1>
+<p>Please ask the reception desk about your visit.</p>
 </main></body></html>"""
 
 router = APIRouter()
@@ -34,10 +34,12 @@ def root() -> RedirectResponse:
 
 @router.get("/patient/{code}")
 def patient_page(code: str) -> HTMLResponse:
-    """A placeholder until 4B. `code` is never read, stored or logged: the route's own access
-    log line records only this path template, never the real value."""
+    """The same page for everyone: its script reads the code from the address and asks
+    GET /p/{code}. `code` is never read, stored or logged here (the access log records only this
+    path template), and no session is looked at, so a staff cookie has no effect."""
     del code
-    return HTMLResponse(_COMING_SOON)
+    page = DIST / "patient.html"
+    return HTMLResponse(page.read_text(encoding="utf-8") if page.is_file() else _NOT_BUILT)
 
 
 def mount_frontend(app) -> bool:
