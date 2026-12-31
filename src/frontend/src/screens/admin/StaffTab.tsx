@@ -198,6 +198,7 @@ export function StaffTab({ active, connectionLost }: TabProps) {
       </section>
 
       <CreateForm
+        active={active}
         doctors={doctors.data ?? []}
         createdName={createdName}
         blocked={connectionLost || busy(create.state.status)}
@@ -347,7 +348,8 @@ function PasswordForm({ user, own, blocked, onSave, onCancel }: {
   );
 }
 
-function CreateForm({ doctors, createdName, blocked, onCreate }: {
+function CreateForm({ active, doctors, createdName, blocked, onCreate }: {
+  active: boolean;
   doctors: Doctor[];
   createdName: string | null;
   blocked: boolean;
@@ -358,6 +360,14 @@ function CreateForm({ doctors, createdName, blocked, onCreate }: {
   const [second, setSecond] = useState("");
   const [role, setRole] = useState<Role>("Reception");
   const [doctorId, setDoctorId] = useState("");
+
+  // The form stays mounted on other tabs: no typed password is left in it.
+  useEffect(() => {
+    if (!active) {
+      setFirst("");
+      setSecond("");
+    }
+  }, [active]);
 
   // Empty the name once that account exists, unless another is already being typed.
   useEffect(() => {

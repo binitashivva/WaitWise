@@ -205,6 +205,25 @@ describe("Staff accounts", () => {
   });
 });
 
+describe("Leaving the Staff tab", () => {
+  it("clears both password fields of a new account, but not the name or role", async () => {
+    const user = await open();
+    const form = within(screen.getByRole("form", { name: "New account" }));
+    await user.type(form.getByLabelText("Username"), "nina");
+    await user.selectOptions(form.getByLabelText("Role"), "Nurse");
+    await user.type(form.getByLabelText(/^Password/), "a-long-password-1");
+    await user.type(form.getByLabelText("Repeat the password"), "a-long-password-1");
+
+    await user.click(screen.getByRole("button", { name: "Doctors" }));
+    await user.click(screen.getByRole("button", { name: "Staff" }));
+
+    expect(form.getByLabelText(/^Password/)).toHaveValue("");
+    expect(form.getByLabelText("Repeat the password")).toHaveValue("");
+    expect(form.getByLabelText("Username")).toHaveValue("nina");
+    expect(form.getByLabelText("Role")).toHaveValue("Nurse");
+  });
+});
+
 describe("Doctors", () => {
   it("adds a doctor with a specialization from the server, and confirms a deactivation", async () => {
     on("post", "/admin/doctors", ok);
@@ -329,5 +348,44 @@ describe("History", () => {
     await user.click(show);
     expect(lines()).toHaveLength(61);
     expect(lines()[0]).toHaveTextContent("D-61");
+  });
+});
+
+describe("History restarted while older entries are loading", () => {
+  const change = (id: number): AuditChange => ({ id, at: "2026-12-29T09:00:00",
+    username: "test-admin", action: "create_doctor", target: `D-${id}.`,
+    details: { specialization: "Oncology" }, token_number: null, doctor_id: null, date: null });
+  const upTo = (newest: number) => Array.from({ length: newest }, (_, i) => change(newest - i));
+  const lines = () => within(screen.getByTestId("history-changes")).getAllByRole("listitem");
+
+  it("drops the late page, leaves no gap, and can still load older", async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let olderRequests = 0;
+    changes = upTo(60);
+    server.use(http.get("/admin/audit/changes", async ({ request }) => {
+      const before = new URL(request.url).searchParams.get("before_id");
+      const page = changes.filter((c) => c.id < Number(before ?? Infinity)).slice(0, 50);
+      if (before && ++olderRequests === 1) await held;
+      return HttpResponse.json(page);
+    }));
+    const user = await open("History");
+    await user.click(screen.getByRole("button", { name: "Admin changes" }));
+    await screen.findByTestId("history-changes");
+    await user.click(screen.getByRole("button", { name: "Load older" })); // held back
+
+    changes = upTo(120); // more new entries than one page: the list has to start again
+    await refresh();
+    await user.click(await screen.findByRole("button", { name: /show 50 or more new entries/i }));
+    expect(screen.getByRole("button", { name: "Load older" })).toBeEnabled();
+    await act(async () => {
+      release();
+      await delay(50);
+    });
+    expect(lines()).toHaveLength(50); // the late page was not joined on
+
+    await user.click(screen.getByRole("button", { name: "Load older" }));
+    await waitFor(() => expect(lines()).toHaveLength(100));
+    lines().forEach((line, i) => expect(line).toHaveTextContent(`D-${120 - i}.`));
   });
 });

@@ -33,7 +33,7 @@ export function LoginPage({ expiredNotice }: LoginPageProps) {
         <h1>WaitWise staff sign-in</h1>
         {notice && <Banner kind="info">{notice}</Banner>}
         {!notice && expiredNotice && (
-          <Banner kind="info">Your session ended after a period of inactivity. Please sign in again.</Banner>
+          <Banner kind="info">Your session has ended. Please sign in again.</Banner>
         )}
         {error && <Banner kind="error">{error}</Banner>}
         <label>

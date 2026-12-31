@@ -53,6 +53,7 @@ function HistoryList<T extends { id: number; at: string }>({
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
   const running = useRef(false);
+  const restarts = useRef(0); // an older page belongs to the list it was asked for
 
   useEffect(() => {
     if (shown === null && latest.data) {
@@ -73,18 +74,23 @@ function HistoryList<T extends { id: number; at: string }>({
     running.current = true;
     setLoading(true);
     setFailed(false);
+    const askedFor = restarts.current;
+    const dropped = () => restarts.current !== askedFor;
     try {
       const page = await fetchPage(shown[shown.length - 1].id, PAGE_SIZE, false);
+      if (dropped()) return; // joined on, it would leave a silent gap
       setShown((list) => [...(list ?? []), ...page]);
       setOlder(page.length === PAGE_SIZE);
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
         window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
       }
-      setFailed(true);
+      if (!dropped()) setFailed(true);
     } finally {
-      running.current = false;
-      setLoading(false);
+      if (!dropped()) {
+        running.current = false;
+        setLoading(false);
+      }
     }
   }
 
@@ -95,7 +101,13 @@ function HistoryList<T extends { id: number; at: string }>({
           type="button"
           onClick={() => {
             setShown(gap ? fresh : [...fresh, ...shown]);
-            if (gap) setOlder(true);
+            if (!gap) return;
+            // Starting again: give up on any older page still on its way.
+            restarts.current += 1;
+            running.current = false;
+            setLoading(false);
+            setFailed(false);
+            setOlder(true);
           }}
         >
           Show {gap ? `${PAGE_SIZE} or more` : fresh.length} new{" "}

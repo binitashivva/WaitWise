@@ -218,3 +218,17 @@ describe("Admin and the other roles are kept apart", () => {
     expect(screen.queryByRole("button", { name: "Working hours" })).not.toBeInTheDocument();
   });
 });
+
+describe("A session that ends on its own", () => {
+  it("is not blamed on inactivity: an admin may have changed the account", async () => {
+    signedInAsReception();
+    renderApp();
+    await screen.findByRole("heading", { level: 1, name: "Reception" });
+
+    act(() => void window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT)));
+
+    expect(await screen.findByText("Your session has ended. Please sign in again."))
+      .toBeInTheDocument();
+    expect(screen.queryByText(/inactivity/i)).not.toBeInTheDocument();
+  });
+});
