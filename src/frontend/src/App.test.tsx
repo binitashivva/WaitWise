@@ -7,7 +7,7 @@ import { App } from "./App";
 import { SESSION_EXPIRED_EVENT } from "./api/queryClient";
 import { errorBody } from "./test/handlers";
 import { server } from "./test/server";
-import { DOCTORS, IDENTITY_DOCTOR, IDENTITY_NURSE, IDENTITY_RECEPTION } from "./test/fixtures";
+import { DOCTORS, IDENTITY_ADMIN, IDENTITY_DOCTOR, IDENTITY_NURSE, IDENTITY_RECEPTION } from "./test/fixtures";
 
 function signedInAsReception() {
   server.use(
@@ -155,5 +155,66 @@ describe("sign-out that the server refuses", () => {
     await screen.findByText(/did not sign you out: the security token is missing or wrong/i);
     expect(screen.getByRole("heading", { name: "Reception" })).toBeInTheDocument();
     expect(screen.queryByLabelText(/username/i)).not.toBeInTheDocument();
+  });
+});
+
+/** Every request path the app sends while `run` happens. */
+async function pathsDuring(run: () => Promise<void>): Promise<string[]> {
+  const paths: string[] = [];
+  const record = ({ request }: { request: Request }) => void paths.push(new URL(request.url).pathname);
+  server.events.on("request:start", record);
+  try {
+    await run();
+  } finally {
+    server.events.removeListener("request:start", record);
+  }
+  return paths;
+}
+
+describe("Admin and the other roles are kept apart", () => {
+  it("an Admin never asks for a live queue or an estimate, on any tab", async () => {
+    server.use(
+      http.get("/auth/me", () => HttpResponse.json(IDENTITY_ADMIN)),
+      http.get("/admin/users", () => HttpResponse.json([])),
+      http.get("/admin/doctors", () => HttpResponse.json(DOCTORS)),
+      http.get("/admin/specialties", () => HttpResponse.json(["Cardiology"])),
+      http.get("/admin/schedules/:id", () =>
+        HttpResponse.json({ doctor_id: "D-CAR-01", weekly: [], dates: [] })),
+      http.get("/admin/audit/actions", () => HttpResponse.json([])),
+      http.get("/admin/audit/changes", () => HttpResponse.json([])),
+    );
+    const paths = await pathsDuring(async () => {
+      renderApp();
+      const user = userEvent.setup();
+      await screen.findByRole("heading", { name: "Staff accounts" });
+      await user.click(screen.getByRole("button", { name: "Doctors" }));
+      await screen.findByTestId("doctor-row-D-CAR-01");
+      await user.click(screen.getByRole("button", { name: "Working hours" }));
+      await screen.findByText("Usual week");
+      await user.click(screen.getByRole("button", { name: "History" }));
+      await screen.findByText("Nothing yet.");
+      await user.click(screen.getByRole("button", { name: "Admin changes" }));
+      await waitFor(() => expect(screen.getAllByText("Nothing yet.")).toHaveLength(2));
+    });
+    expect(paths.filter((p) => /^\/(queues|predictions|doctors|visits)/.test(p))).toEqual([]);
+    expect(paths.filter((p) => p.startsWith("/admin"))).not.toEqual([]);
+  });
+
+  it.each([
+    ["Reception", IDENTITY_RECEPTION],
+    ["Nurse", IDENTITY_NURSE],
+    ["Doctor", IDENTITY_DOCTOR],
+  ])("a %s never sees an admin screen or sends an admin request", async (role, identity) => {
+    server.use(
+      http.get("/auth/me", () => HttpResponse.json(identity)),
+      http.get("/doctors", () => HttpResponse.json(DOCTORS)),
+    );
+    const paths = await pathsDuring(async () => {
+      renderApp();
+      await screen.findByRole("heading", { level: 1, name: role });
+      await screen.findByRole("table");
+    });
+    expect(paths.filter((p) => p.startsWith("/admin"))).toEqual([]);
+    expect(screen.queryByRole("button", { name: "Working hours" })).not.toBeInTheDocument();
   });
 });

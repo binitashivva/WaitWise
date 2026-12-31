@@ -22,6 +22,12 @@ export const IDENTITY_DOCTOR: Identity = {
   today: "2026-12-29",
 };
 
+export const IDENTITY_ADMIN: Identity = {
+  ...IDENTITY_RECEPTION,
+  username: "test-admin",
+  role: "Admin",
+};
+
 export const DOCTORS: Doctor[] = [
   { doctor_id: "D-CAR-01", specialization: "Cardiology", active: true },
   { doctor_id: "D-GYN-01", specialization: "Gynecology", active: true },

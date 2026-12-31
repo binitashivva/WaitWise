@@ -35,3 +35,14 @@ export function addDays(day: string, days: number): string {
   const [year, month, date] = day.split("-").map(Number);
   return new Date(Date.UTC(year, month - 1, date + days)).toISOString().slice(0, 10);
 }
+
+/** Monday first, as the server numbers weekdays. */
+export const WEEKDAY_NAMES = [
+  "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday",
+];
+
+/** 0 for Monday ... 6 for Sunday, for a "2026-12-28" date from the server. */
+export function weekdayOf(value: string): number {
+  const [year, month, day] = value.split("-").map(Number);
+  return (new Date(Date.UTC(year, month - 1, day)).getUTCDay() + 6) % 7;
+}
