@@ -83,7 +83,7 @@ test("screenshot: the link box after registering, then booking, another patient"
 
   // Book a second patient without closing the first box: only the latest action's result (this
   // booking, not the earlier registration) should be showing.
-  await page.getByLabel(/booking slot/i).fill("2026-12-28T14:30");
+  await page.getByLabel(/booking time/i).fill("14:30");
   await page.getByRole("button", { name: /book online slot/i }).click();
   await expect(page.getByRole("button", { name: /copy link/i })).toBeVisible();
   await page.screenshot({ path: `${OUT_DIR}/11-link-box-latest-only.png`, fullPage: true });
@@ -100,7 +100,7 @@ test("screenshot: a flagged no-show", async ({ page, request }) => {
   // that runs after this file unable to call a patient in again.
   await page.getByRole("combobox").first().selectOption("D-CAR-02");
   await page.getByLabel(/patient type/i).selectOption("New");
-  await page.getByLabel(/booking slot/i).fill("2026-12-28T09:50");
+  await page.getByLabel(/booking time/i).fill("09:50");
   await page.getByRole("button", { name: /book online slot/i }).click();
   await expect(page.getByRole("button", { name: /copy link/i })).toBeVisible();
 

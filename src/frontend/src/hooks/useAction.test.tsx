@@ -211,3 +211,23 @@ describe("useAction", () => {
     expect(result.current.state).toMatchObject({ status: "done", result: "second answer" });
   });
 });
+
+describe("useAction without a request id on the server", () => {
+  it("sends once, never again, and waits for dismiss()", async () => {
+    const run = vi.fn(async () => {
+      throw new UnknownResultError("dropped");
+    });
+    const { result } = renderHook(() => useAction(run, { retry: false }));
+
+    act(() => void result.current.start("New account x"));
+    await flushMicrotasks();
+    expect(result.current.state.status).toBe("unknown");
+    await act(async () => void (await vi.advanceTimersByTimeAsync(20_000)));
+    act(() => result.current.tryAgain());
+    expect(result.current.start("again")).toBe(false);
+    expect(run).toHaveBeenCalledTimes(1);
+
+    act(() => result.current.dismiss());
+    expect(result.current.state.status).toBe("idle");
+  });
+});

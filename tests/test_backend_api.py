@@ -10,6 +10,7 @@ from sqlalchemy import func, select
 
 from src.backend.models import (AdminAudit, QueueAction, ScheduleOverride, Session, User,
                                 VisitRow)
+from src.backend.routes import pages
 from tests.api_support import (ACCOUNTS, PASSWORD, Person, api, request_id)  # noqa: F401
 from tests.backend_support import (MONDAY, db_url, engine, minutes_later, now,  # noqa: F401
                                    service)
@@ -76,6 +77,7 @@ MATRIX = {
     ("post", "/admin/users"): (ADMIN, {"username": "made-up", "password": PASSWORD,
                                        "role": "Nurse"}),
     ("patch", "/admin/users/{user_id}"): (ADMIN, {"active": True}),
+    ("get", "/admin/specialties"): (ADMIN, None),
     ("get", "/admin/doctors"): (ADMIN, None),
     ("post", "/admin/doctors"): (ADMIN, {"doctor_id": "D-CAR-09",
                                          "specialization": "Cardiology"}),
@@ -87,7 +89,7 @@ MATRIX = {
     ("get", "/admin/audit/changes"): (ADMIN, None),
 }
 OPEN = {("post", "/auth/login"), ("get", "/p/{code}"), ("get", "/"),
-       ("get", "/patient/{code}")}             # pages, not API: no role check needed
+       ("get", "/patient/{rest}")}             # pages, not API: no role check needed
 # /app and /app/{rest} are mounted only when src/frontend/dist exists (so the API still starts
 # without a built frontend); they serve the built SPA, not JSON, so they are not part of the
 # role matrix either way.
@@ -684,3 +686,109 @@ def test_pages_carry_a_strict_content_security_policy(api):
         response = api.browser().get(path, follow_redirects=False)
         csp = response.headers.get("content-security-policy")
         assert csp and "default-src 'self'" in csp and "frame-ancestors 'none'" in csp
+
+
+# ----- Phase 4B Part A -------------------------------------------------------------------------
+
+def test_the_queue_says_the_last_bookable_day_and_who_is_next_due(api, now):
+    now.set(9, 5)
+    reception = api.person("Reception")
+    booked = reception.ok("/visits/bookings", doctor_id="D-CAR-01", patient_type=None,
+                          slot=f"{MONDAY}T10:30:00")
+    queue = reception.get(f"/queues/D-CAR-01/{MONDAY}").json()
+    assert queue["last_bookable_day"] == "2027-01-11"
+    assert queue["next_due"] is None                                  # not arrived yet
+    reception.ok(f"/visits/{booked['visit_id']}/arrive")
+    queue = reception.get(f"/queues/D-CAR-01/{MONDAY}").json()
+    assert queue["next_visit_id"] is None
+    assert queue["next_due"] == {"visit_id": booked["visit_id"], "token_number": 1,
+                                 "booked_time": f"{MONDAY}T10:30:00"}
+
+
+def test_the_patient_page_is_the_built_file_or_a_plain_notice(api, monkeypatch, tmp_path):
+    monkeypatch.setattr(pages, "DIST", tmp_path)
+    missing = api.browser().get("/patient/abc")
+    assert missing.status_code == 200 and "ask the reception desk" in missing.text
+    (tmp_path / "patient.html").write_text("<!doctype html><p>built patient page</p>", "utf-8")
+    built = api.browser().get("/patient/abc")
+    assert "built patient page" in built.text
+    assert built.headers["cache-control"] == "no-store"
+    assert built.headers["referrer-policy"] == "no-referrer"
+    assert "default-src 'self'" in built.headers["content-security-policy"]
+
+
+def test_the_patient_code_is_not_logged(api, caplog):
+    with caplog.at_level("INFO"):
+        api.browser().get("/patient/very-secret-code")
+        api.browser().get("/p/very-secret-code")
+    ours = [r.getMessage() for r in caplog.records if r.name.startswith("waitwise")]
+    assert ours and not any("very-secret-code" in message for message in ours)
+
+
+@pytest.mark.parametrize("ending", ["idle", "still signed in"])
+def test_patient_routes_neither_extend_nor_end_a_staff_session(api, now, ending):
+    now.set(9, 0)
+    reception = api.person("Reception")
+    link = reception.ok("/visits/walk-ins", doctor_id="D-CAR-01")["patient_link"]
+    now.set(9, 25)
+    assert reception.client.get(f"/patient/{link.removeprefix('/p/')}").status_code == 200
+    assert reception.client.get(link).status_code == 200            # with the staff cookie
+    if ending == "idle":
+        now.set(9, 35)                    # 35 minutes after the last staff request
+        assert reception.get("/auth/me").status_code == 401
+    else:
+        now.set(9, 29)
+        assert reception.get("/auth/me").status_code == 200
+
+
+# ----- Phase 4B Part B -------------------------------------------------------------------------
+
+@pytest.mark.parametrize("path", ["/patient/abc/", "/patient/", "/patient/a/b",
+                                  "/patient/abc%20def", "/patient/" + "x" * 200])
+def test_every_address_under_patient_gets_the_page_not_json(api, monkeypatch, tmp_path, path):
+    monkeypatch.setattr(pages, "DIST", tmp_path)
+    (tmp_path / "patient.html").write_text("<!doctype html><p>built patient page</p>", "utf-8")
+    response = api.browser().get(path, follow_redirects=False)
+    assert response.status_code == 200 and "built patient page" in response.text
+    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["referrer-policy"] == "no-referrer"
+
+
+def test_the_admin_can_list_the_specialties(api):
+    assert api.person("Admin").get("/admin/specialties").json() == [
+        "Cardiology", "Gynecology", "Oncology"]
+
+
+def test_the_history_gives_token_numbers_and_local_times(api, now):
+    now.set(9, 0)
+    admin, reception, nurse = (api.person(r) for r in ("Admin", "Reception", "Nurse"))
+    booked = reception.ok("/visits/bookings", doctor_id="D-CAR-01", patient_type=None,
+                          slot=f"{MONDAY}T09:30:00")
+    walk_in(reception)
+    reception.ok(f"/visits/{booked['visit_id']}/new-link")
+    now.set(10, 5)                                       # past the 30-minute no-show limit
+    admin, nurse = api.person("Admin"), api.person("Nurse")    # sessions idle out
+    nurse.ok("/queues/D-CAR-01/emergencies/report")      # an action that flags on the way
+    api.registry.refresh_today()
+
+    actions = {a["action"]: a for a in admin.get("/admin/audit/actions").json()}
+    assert actions["book_online"]["token_number"] == 1
+    assert actions["book_online"]["booked_time"] == f"{MONDAY}T09:30:00"
+    assert actions["register_walk_in"]["token_number"] == 2
+    assert [a["no_show_flagged"] for a in actions.values() if a["no_show_flagged"]] == [[1]]
+    link = next(c for c in admin.get("/admin/audit/changes").json() if c["action"] == "new_link")
+    assert (link["token_number"], link["doctor_id"], link["date"]) == (1, "D-CAR-01",
+                                                                      str(MONDAY))
+
+
+def test_the_history_gives_changed_hours_in_hospital_time(api, now):
+    now.set(8, 0)
+    admin, reception = api.person("Admin"), api.person("Reception")
+    walk_in(reception)
+    body = {"request_id": "api-hours-history-1", "hours": HOURS}
+    assert admin.client.put(f"/admin/schedules/D-CAR-01/dates/{MONDAY}",
+                            json=body).status_code == 200
+    changed = admin.get("/admin/audit/actions").json()[0]
+    assert changed["action"] == "change_schedule" and changed["hours"] == {
+        "shift_start": HOURS["shift_start"], "shift_end": HOURS["shift_end"],
+        "breaks": [list(pair) for pair in HOURS["breaks"]]}

@@ -1,5 +1,6 @@
 """Starts the test server (tests/e2e_server.py) with a made-up working day already in
-progress, and one Reception, one Nurse and one Doctor account. Erases waitwise_test -- and
+progress, and one Reception, one Nurse, one Doctor and one Admin
+account. Erases waitwise_test -- and
 only waitwise_test -- first, and says so. Never touches waitwise. For demos and manual
 exploration of the frontend; Playwright's own tests seed their own server separately."""
 

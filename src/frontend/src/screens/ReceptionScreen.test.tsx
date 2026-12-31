@@ -6,7 +6,7 @@ import { ReceptionScreen } from "./ReceptionScreen";
 import { renderWithProviders } from "../test/renderWithProviders";
 import { server } from "../test/server";
 import { errorBody } from "../test/handlers";
-import { DOCTORS, QUEUE_WITH_PATIENTS } from "../test/fixtures";
+import { DOCTORS, EMPTY_PREDICTIONS, QUEUE_WITH_PATIENTS } from "../test/fixtures";
 
 describe("ReceptionScreen", () => {
   it("disables registering a walk-in until a patient type is chosen", async () => {
@@ -83,7 +83,7 @@ describe("ReceptionScreen", () => {
       await user.click(screen.getByRole("button", { name: /register walk-in/i }));
       await screen.findByText("9");
 
-      await user.type(screen.getByLabelText(/booking slot/i), "2026-12-29T10:00");
+      await user.type(screen.getByLabelText(/booking time/i), "10:00");
       await user.click(screen.getByRole("button", { name: /book online slot/i }));
 
       // the moment booking starts, the earlier (register) box must be gone, not shown alongside
@@ -187,7 +187,7 @@ describe("ReceptionScreen", () => {
     await user.selectOptions(await screen.findByLabelText(/patient type/i), "New");
     expect(screen.getByRole("button", { name: /register walk-in/i })).toBeDisabled();
 
-    await user.type(screen.getByLabelText(/booking slot/i), "2026-12-29T10:00");
+    await user.type(screen.getByLabelText(/booking time/i), "10:00");
     expect(screen.getByRole("button", { name: /book online slot/i })).toBeEnabled();
     expect(screen.getByText(/walk-ins cannot register/i)).toBeInTheDocument();
   });
@@ -380,7 +380,7 @@ describe("ReceptionScreen", () => {
   async function bookWhileRegistering(user: ReturnType<typeof userEvent.setup>) {
     await user.selectOptions(await screen.findByLabelText(/patient type/i), "New");
     await user.click(screen.getByRole("button", { name: /register walk-in/i }));
-    await user.type(screen.getByLabelText(/booking slot/i), "2026-12-29T10:00");
+    await user.type(screen.getByLabelText(/booking time/i), "10:00");
   }
 
   it("does not drop a pending registration when Done closes another link box", async () => {
@@ -439,5 +439,130 @@ describe("ReceptionScreen", () => {
     await user.click(screen.getByRole("button", { name: /try again/i }));
     await screen.findByText("9");
     expect(screen.queryByText("10")).not.toBeInTheDocument();
+  }, 15000);
+
+  // ----- Phase 4B: choosing a day --------------------------------------------------------------
+
+  const FUTURE = "2026-12-31";
+  const booked = { ...QUEUE_WITH_PATIENTS.visits[1], booked_time: `${FUTURE}T11:00:00` };
+  const byDay = () => server.use(http.get("/queues/:doctorId/:day", ({ params }) =>
+    HttpResponse.json(params.day === "2026-12-29"
+      ? QUEUE_WITH_PATIENTS
+      : { ...QUEUE_WITH_PATIENTS, date: params.day, doctor_status: null, next_visit_id: null,
+        visits: [booked] })));
+
+  const dayPicker = () => screen.getByLabelText(/^day$/i);
+
+  async function chooseDay(user: ReturnType<typeof userEvent.setup>, day: string) {
+    await waitFor(() => expect(dayPicker().querySelector(`option[value="${day}"]`)).not.toBeNull());
+    await user.selectOptions(dayPicker(), day);
+  }
+
+  it("lists today and the days up to the server's last bookable day", async () => {
+    renderWithProviders(<ReceptionScreen />);
+    await screen.findByRole("option", { name: "Tue 12 Jan 2027" });
+    const options = [...dayPicker().querySelectorAll("option")].map((o) => o.textContent);
+    expect(options[0]).toBe("Today (Tue 29 Dec 2026)");
+    expect(options).toHaveLength(15);
+  });
+
+  it("offers only Cancel and Replace link on a future day, with no estimates", async () => {
+    byDay();
+    const asked: string[] = [];
+    server.use(http.get("/predictions/:doctorId/:day", ({ params }) => {
+      asked.push(params.day as string);
+      return HttpResponse.json(EMPTY_PREDICTIONS);
+    }));
+    renderWithProviders(<ReceptionScreen />);
+    const user = userEvent.setup();
+    await chooseDay(user, FUTURE);
+
+    await screen.findByText("Bookings for Thu 31 Dec 2026");
+    expect(screen.getByText(/showing thu 31 dec 2026, not today/i)).toBeInTheDocument();
+    await screen.findByRole("button", { name: "Replace link" });
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
+    for (const name of [/mark arrived/i, /register walk-in/i, /restore/i, /confirm no-show/i]) {
+      expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+    }
+    expect(screen.queryByText("Estimated start")).not.toBeInTheDocument();
+    expect(screen.queryByText("Ahead")).not.toBeInTheDocument();
+    expect(asked).not.toContain(FUTURE);
+
+    await user.click(screen.getByRole("button", { name: /back to today/i }));
+    expect(await screen.findByRole("button", { name: /register walk-in/i })).toBeInTheDocument();
+  });
+
+  it("says when the doctor does not work on the chosen day", async () => {
+    server.use(http.get("/queues/:doctorId/:day", ({ params }) => HttpResponse.json(
+      { ...QUEUE_WITH_PATIENTS, working: params.day !== FUTURE })));
+    renderWithProviders(<ReceptionScreen />);
+    await chooseDay(userEvent.setup(), FUTURE);
+    expect(await screen.findByText("This doctor does not work on Thu 31 Dec 2026."))
+      .toBeInTheDocument();
+  });
+
+  it("follows the server past midnight on 'today', and treats a day that arrives as today",
+    async () => {
+      let today = "2026-12-29";
+      server.use(http.get("/queues/:doctorId/:day", () =>
+        HttpResponse.json({ ...QUEUE_WITH_PATIENTS, today })));
+      renderWithProviders(<ReceptionScreen />);
+      const user = userEvent.setup();
+      await chooseDay(user, "2026-12-30");
+      await screen.findByText("Bookings for Wed 30 Dec 2026");
+
+      today = "2026-12-30";                       // the server's date moves on
+      await user.selectOptions(dayPicker(), "2026-12-31"); // any fetch brings the new date
+      await waitFor(() => expect(dayPicker().querySelector("option")!.textContent)
+        .toBe("Today (Wed 30 Dec 2026)"));
+      await user.selectOptions(dayPicker(), "");
+      expect(await screen.findByText("Today's queue")).toBeInTheDocument();
+    });
+
+  it("books the chosen day and shows that date in the link box", async () => {
+    byDay();
+    let sent: { slot?: string } = {};
+    server.use(http.post("/visits/bookings", async ({ request }) => {
+      sent = (await request.json()) as { slot: string };
+      return HttpResponse.json({ visit_id: "V-10", token_number: 10, patient_link: "/p/def" });
+    }));
+    renderWithProviders(<ReceptionScreen />);
+    const user = userEvent.setup();
+    await chooseDay(user, FUTURE);
+    await user.selectOptions(screen.getByLabelText(/patient type/i), "New");
+    await user.type(screen.getByLabelText(/booking time/i), "11:00");
+    await user.click(screen.getByRole("button", { name: /book online slot/i }));
+
+    await screen.findByTestId("link-date");
+    expect(screen.getByTestId("link-date")).toHaveTextContent("Thu 31 Dec 2026");
+    expect(sent.slot).toBe(`${FUTURE}T11:00`);
+  });
+
+  it("books the original day on Try again after the day was changed", async () => {
+    byDay();
+    const slots: string[] = [];
+    let dropped = true;
+    server.use(http.post("/visits/bookings", async ({ request }) => {
+      slots.push(((await request.json()) as { slot: string }).slot);
+      return dropped
+        ? HttpResponse.error()
+        : HttpResponse.json({ visit_id: "V-10", token_number: 10, patient_link: "/p/def" });
+    }));
+    renderWithProviders(<ReceptionScreen />);
+    const user = userEvent.setup();
+    await chooseDay(user, FUTURE);
+    await user.selectOptions(screen.getByLabelText(/patient type/i), "New");
+    await user.type(screen.getByLabelText(/booking time/i), "11:00");
+    await user.click(screen.getByRole("button", { name: /book online slot/i }));
+    await waitFor(() => expect(screen.getByText(/not confirmed yet/i)).toBeInTheDocument(),
+      { timeout: 10000 });
+    expect(screen.getByText(/not confirmed yet/i).textContent).toContain("Thu 31 Dec 2026");
+
+    await user.selectOptions(dayPicker(), "");
+    dropped = false;
+    await user.click(screen.getByRole("button", { name: /try again/i }));
+    await screen.findByTestId("link-date");
+    expect(screen.getByTestId("link-date")).toHaveTextContent("Thu 31 Dec 2026");
+    expect(new Set(slots)).toEqual(new Set([`${FUTURE}T11:00`]));
   }, 15000);
 });

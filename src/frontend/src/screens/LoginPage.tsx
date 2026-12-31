@@ -8,7 +8,7 @@ interface LoginPageProps {
 }
 
 export function LoginPage({ expiredNotice }: LoginPageProps) {
-  const { login } = useAuth();
+  const { login, notice } = useAuth();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -31,8 +31,9 @@ export function LoginPage({ expiredNotice }: LoginPageProps) {
     <div className="login-page">
       <form className="login-form" onSubmit={onSubmit}>
         <h1>WaitWise staff sign-in</h1>
-        {expiredNotice && (
-          <Banner kind="info">Your session ended after a period of inactivity. Please sign in again.</Banner>
+        {notice && <Banner kind="info">{notice}</Banner>}
+        {!notice && expiredNotice && (
+          <Banner kind="info">Your session has ended. Please sign in again.</Banner>
         )}
         {error && <Banner kind="error">{error}</Banner>}
         <label>

@@ -563,8 +563,8 @@ class QueueRegistry:
                     .where(VisitRow.queue_id == live.queue_id)).all())
             result = {"doctor_id": doctor_id, "date": day, "working": working,
                       "doctor_active": active, "doctor_status": None, "current_visit_id": None,
-                      "next_visit_id": None, "emergencies_pending": 0, "on_emergency": False,
-                      "visits": []}
+                      "next_visit_id": None, "next_due": None, "emergencies_pending": 0,
+                      "on_emergency": False, "visits": []}
             if live is None:
                 return result
             if live.broken:
@@ -576,6 +576,10 @@ class QueueRegistry:
                 queue.advance_to(at)                     # due flags, on the copy only
                 result["doctor_status"] = queue.availability(at)
                 result["next_visit_id"] = queue.next_in_line(at)
+                due = queue.next_due(at)
+                if due is not None:
+                    result["next_due"] = {"visit_id": due, "token_number": tokens.get(due),
+                                          "booked_time": queue.visits[due].slot}
             ahead = queue_store.patients_ahead(queue, queue.waiting_visits(at),
                                                max(at, queue.schedule.shift_start))
             result.update(

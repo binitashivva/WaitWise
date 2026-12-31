@@ -36,6 +36,11 @@ def change_user(user_id: int, body: schemas.UserChange, request: Request,
     return request.app.state.accounts.update_user(who.user_id, user_id, changes)
 
 
+@router.get("/admin/specialties")
+def specialties(request: Request, who: Identity = Depends(admin)) -> list[str]:
+    return request.app.state.admin.specialties
+
+
 @router.get("/admin/doctors")
 def doctors(request: Request, who: Identity = Depends(admin)) -> list[dict]:
     return request.app.state.admin.list_doctors()

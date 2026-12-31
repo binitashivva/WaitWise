@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { queryClient, SESSION_EXPIRED_EVENT } from "../api/queryClient";
 import { ApiError, setCsrfToken, UnknownResultError } from "../api/client";
 import * as api from "../api/endpoints";
@@ -13,6 +13,15 @@ interface AuthState {
   /** The server never confirmed a sign-out (a dropped connection): the person is still signed
    * in as far as anyone can tell, so patient data must stay hidden until logout() succeeds. */
   signOutFailed: boolean;
+  /** The server answered a sign-out with a refusal: its message. The person is still signed in. */
+  signOutRefused: string | null;
+  /** Why the person is now signed out, when their own change did it. */
+  notice: string | null;
+  /** Before sending a change to one's own account: the session may end before the answer
+   * arrives, so the sign-in page must already know why. null takes it back. */
+  expectSignOut: (notice: string | null) => void;
+  /** The server has ended this session because of the person's own change. */
+  endOwnSession: (notice: string) => void;
   setToday: (today: string) => void;
   login: (username: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
@@ -26,6 +35,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [expired, setExpired] = useState(false);
   const [signOutFailed, setSignOutFailed] = useState(false);
+  const [signOutRefused, setSignOutRefused] = useState<string | null>(null);
+
+  const [notice, setNotice] = useState<string | null>(null);
+  const expectedRef = useRef<string | null>(null);
+
+  const expectSignOut = useCallback((next: string | null) => {
+    expectedRef.current = next;
+  }, []);
 
   const adopt = useCallback((next: Identity | null) => {
     setCsrfToken(next?.csrf_token ?? null);
@@ -35,8 +52,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     function onExpired() {
+      if (expectedRef.current) setNotice(expectedRef.current);
+      expectedRef.current = null;
       setExpired(true);
       setSignOutFailed(false);
+      setSignOutRefused(null);
       queryClient.clear();
       adopt(null);
     }
@@ -68,12 +88,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       queryClient.clear(); // never keep another user's cached screen data
       setExpired(false);
       setSignOutFailed(false);
+      setSignOutRefused(null);
+      setNotice(null);
+      expectedRef.current = null;
       adopt(next);
     },
     [adopt],
   );
 
   const logout = useCallback(async () => {
+    setSignOutRefused(null);
     try {
       await api.logout();
     } catch (error) {
@@ -81,6 +105,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // still signed in as far as anyone can tell; only an unknown result gets the notice.
       if (!(error instanceof ApiError && error.status === 401)) {
         if (error instanceof UnknownResultError) setSignOutFailed(true);
+        else if (error instanceof ApiError) setSignOutRefused(error.message);
         return;
       }
     }
@@ -89,6 +114,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setExpired(false);
     adopt(null);
   }, [adopt]);
+
+  const endOwnSession = useCallback(
+    (next: string) => {
+      expectedRef.current = null;
+      setNotice(next);
+      setExpired(false);
+      queryClient.clear();
+      adopt(null);
+    },
+    [adopt],
+  );
 
   useHeartbeat(identity !== null);
 
@@ -100,6 +136,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         today,
         expired,
         signOutFailed,
+        signOutRefused,
+        notice,
+        expectSignOut,
+        endOwnSession,
         setToday: setTodayState,
         login,
         logout,

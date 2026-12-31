@@ -4,6 +4,7 @@ export const DEMO_ACCOUNTS = {
   Reception: { username: "demo-reception", password: "Demo-Reception-Pw1" },
   Nurse: { username: "demo-nurse", password: "Demo-Nurse-Pw1" },
   Doctor: { username: "demo-doctor", password: "Demo-Doctor-Pw1" },
+  Admin: { username: "demo-admin", password: "Demo-Admin-Pw1" },
 } as const;
 
 /** Signs in as `role`. Assumes a logged-out page -- a page already signed in as someone else

@@ -25,9 +25,14 @@ export type ActionState<T = unknown> =
  * still unknown -- call `dismiss()` first. An answer to a dismissed or older request is dropped.
  * Retrying stops, without reporting anything further, once the component that owns this hook
  * unmounts (the screen closed, or the person signed out).
+ *
+ * `{ retry: false }` is for requests the server cannot recognise when repeated (no request_id):
+ * they are sent once, never again, and `args` (which may hold a password) are not kept. A lost
+ * answer is "unknown" at once, `tryAgain` does nothing, and only `dismiss()` allows a new start.
  */
 export function useAction<Args extends unknown[], T>(
   run: (requestId: string, ...args: Args) => Promise<T>,
+  { retry = true }: { retry?: boolean } = {},
 ) {
   const [state, setState] = useState<ActionState<T>>({ status: "idle" });
   const stateRef = useRef(state); // updated at once, so two presses before a render see it
@@ -64,7 +69,7 @@ export function useAction<Args extends unknown[], T>(
             return;
           }
           if (!(error instanceof UnknownResultError)) throw error;
-          if (attemptNumber >= RETRY_DELAYS_MS.length) {
+          if (!retry || attemptNumber >= RETRY_DELAYS_MS.length) {
             update({ status: "unknown", error, label });
             return;
           }
@@ -73,7 +78,7 @@ export function useAction<Args extends unknown[], T>(
         }
       }
     },
-    [run, update],
+    [run, update, retry],
   );
 
   const start = useCallback(
@@ -84,12 +89,12 @@ export function useAction<Args extends unknown[], T>(
       if (status === "pending" || status === "unknown") return false;
       const requestId = newRequestId();
       requestIdRef.current = requestId;
-      argsRef.current = args;
+      argsRef.current = retry ? args : null;
       update({ status: "pending", label });
       void attempt(requestId, args, label);
       return true;
     },
-    [attempt, update],
+    [attempt, update, retry],
   );
 
   const tryAgain = useCallback(() => {

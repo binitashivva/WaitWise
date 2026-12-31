@@ -16,7 +16,7 @@ describe("ReceptionScreen while the connection is lost", () => {
     await user.selectOptions(screen.getByLabelText(/patient type/i), "New");
     expect(screen.getByRole("button", { name: /register walk-in/i })).toBeDisabled();
 
-    await user.type(screen.getByLabelText(/booking slot/i), "2026-12-29T10:00");
+    await user.type(screen.getByLabelText(/booking time/i), "10:00");
     expect(screen.getByRole("button", { name: /book online slot/i })).toBeDisabled();
 
     expect((await screen.findAllByRole("button", { name: /replace link/i }))[0]).toBeDisabled();

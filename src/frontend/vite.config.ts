@@ -4,9 +4,21 @@ import react from "@vitejs/plugin-react";
 // The backend serves the built app under /app/*, so dev and "normal use" use the same paths.
 const BACKEND = "http://127.0.0.1:8000";
 
+/** The built app serves patient.html at /patient/{code}; this does the same in `npm run dev`. */
+const patientPageInDev = {
+  name: "patient-page-in-dev",
+  configureServer(server: { middlewares: { use: (handler: DevHandler) => void } }) {
+    server.middlewares.use((request, _response, next) => {
+      if (request.url?.startsWith("/patient/")) request.url = "/app/patient.html";
+      next();
+    });
+  },
+};
+type DevHandler = (request: { url?: string }, response: unknown, next: () => void) => void;
+
 export default defineConfig({
   base: "/app/",
-  plugins: [react()],
+  plugins: [react(), patientPageInDev],
   server: {
     proxy: {
       "/auth": BACKEND,
@@ -22,6 +34,8 @@ export default defineConfig({
   build: {
     outDir: "dist",
     emptyOutDir: true,
+    // Two separate pages: the patient page imports nothing from the staff app.
+    rolldownOptions: { input: { main: "index.html", patient: "patient.html" } },
   },
   test: {
     environment: "jsdom",

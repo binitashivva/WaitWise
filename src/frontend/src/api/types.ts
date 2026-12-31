@@ -44,10 +44,13 @@ export interface QueueView {
   doctor_status: string | null;
   current_visit_id: string | null;
   next_visit_id: string | null;
+  /** Set when nobody is next only because everyone waiting is early for their slot. */
+  next_due: { visit_id: string; token_number: number; booked_time: string } | null;
   emergencies_pending: number;
   on_emergency: boolean;
   visits: QueueVisit[];
   today: string;
+  last_bookable_day: string;
 }
 
 export type EstimateMethod = "model" | "rule_based" | "unavailable";
@@ -82,6 +85,67 @@ export interface VisitCreated extends ActionResult {
   visit_id: string;
   token_number: number;
   patient_link: string;
+}
+
+// ----- admin ---------------------------------------------------------------------------------
+
+export interface AdminUser {
+  id: number;
+  username: string;
+  role: Role;
+  doctor_id: string | null;
+  active: boolean;
+}
+
+export interface UserChanges {
+  password?: string;
+  role?: Role;
+  doctor_id?: string | null;
+  active?: boolean;
+}
+
+/** "HH:MM" times. */
+export interface Hours {
+  shift_start: string;
+  shift_end: string;
+  breaks: [string, string][];
+}
+
+export interface Schedule {
+  doctor_id: string;
+  /** A weekday (Monday is 0) that is not listed is a day off. */
+  weekly: { weekday: number; hours: Hours }[];
+  /** Single dates from today on; hours null is a day off. */
+  dates: { date: string; hours: Hours | null }[];
+}
+
+/** One queue action in the history. */
+export interface AuditAction {
+  id: number;
+  at: string;
+  doctor_id: string;
+  date: string;
+  action: string;
+  username: string | null;
+  role: string;
+  reason: string | null;
+  token_number: number | null;
+  no_show_flagged: number[];
+  booked_time: string | null;
+  hours: Hours | null;
+}
+
+/** One change to accounts, doctors, hours or patient links. */
+export interface AuditChange {
+  id: number;
+  at: string;
+  username: string | null;
+  action: string;
+  target: string;
+  details: Record<string, unknown>;
+  token_number: number | null;
+  doctor_id: string | null;
+  date: string | null;
 }
 
 export interface NewLinkResult {

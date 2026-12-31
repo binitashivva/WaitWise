@@ -3,7 +3,7 @@ today: the server, not the request, says when something happens."""
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 
 from fastapi import APIRouter, Depends, Request
 
@@ -24,7 +24,11 @@ def doctors(request: Request, who: Identity = Depends(allow(*STAFF_VIEW))) -> li
 @router.get("/queues/{doctor_id}/{day}")
 def queue(doctor_id: schemas.PathDoctorId, day: date, request: Request,
           who: Identity = Depends(allow(*STAFF_VIEW))) -> dict:
-    return {**request.app.state.registry.view(doctor_id, day), "today": clock.today().isoformat()}
+    registry = request.app.state.registry
+    today = clock.today()
+    last = today + timedelta(days=registry.booking["max_days_ahead"])
+    return {**registry.view(doctor_id, day), "today": today.isoformat(),
+            "last_bookable_day": last.isoformat()}
 
 
 @router.get("/predictions/{doctor_id}/{day}")

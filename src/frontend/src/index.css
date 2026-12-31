@@ -321,3 +321,66 @@ tr.row-current {
   gap: 8px;
   margin-top: 8px;
 }
+
+.tabs {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+
+.tabs button[aria-pressed="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.admin-form {
+  border-top: 1px solid var(--border);
+  margin-top: 16px;
+  padding-top: 12px;
+}
+
+.admin-form h3 {
+  margin: 0 0 8px;
+  font-size: 0.95rem;
+}
+
+.check-label input {
+  display: inline-block;
+  min-width: 0;
+  margin-right: 6px;
+}
+
+.break-row {
+  display: flex;
+  gap: 12px;
+  align-items: flex-end;
+}
+
+.break-row input {
+  min-width: 120px;
+}
+
+.break-row button {
+  margin-bottom: 10px;
+}
+
+.history-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.history-list li {
+  border-bottom: 1px solid var(--border);
+  padding: 8px 0;
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+
+.history-time {
+  color: #777;
+  margin-right: 8px;
+  white-space: nowrap;
+}

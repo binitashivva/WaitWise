@@ -254,6 +254,19 @@ class QueueManager:
             return None
         return min(eligible, key=self._priority).visit_id
 
+    def next_due(self, now: datetime) -> str | None:
+        """When nobody is next only because every waiting patient is online and early for their
+        slot: the one who comes first in the calling order. None otherwise, including whenever a
+        consultation, an emergency, a break or an absent doctor is the reason. Changes nothing."""
+        if (self.current is not None or self.on_emergency or self.emergencies_pending > 0
+                or not self._doctor_present(now) or self.schedule.is_on_break(now)):
+            return None
+        waiting = [v for v in self.visits.values() if self._waiting(v, now)]
+        early = [v for v in waiting if v.online and self._on_time(v) and v.slot > now]
+        if not early or len(early) != len(waiting):
+            return None
+        return min(early, key=self._priority).visit_id
+
     @_atomic
     def snapshot(self, visit_id: str, now: datetime) -> dict:
         self.advance_to(now)

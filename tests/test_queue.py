@@ -454,3 +454,54 @@ def test_fix4_rejected_start_consultation_leaves_state_unchanged(manager):
     assert manager.visits["W2"].start is None
     assert len(manager.events) == before_events
     assert manager._last_now == t(9, 1)
+
+
+# ----- next_due: who is waiting only for their slot --------------------------------------------
+
+def test_next_due_names_the_earliest_early_patient_in_calling_order(manager):
+    manager.book_online("LATER", "New", t(11, 0), 1, t(9, 0))
+    manager.book_online("SOONER", "New", t(10, 30), 2, t(9, 0))
+    manager.book_online("ABSENT", "New", t(10, 0), 3, t(9, 0))        # not arrived: not waiting
+    assert manager.next_due(t(9, 5)) is None
+    manager.mark_arrived("LATER", t(9, 10))
+    manager.mark_arrived("SOONER", t(9, 11))
+    assert manager.next_in_line(t(9, 12)) is None
+    assert manager.next_due(t(9, 12)) == "SOONER"
+
+
+def test_next_due_is_empty_when_someone_can_be_called(manager):
+    manager.book_online("EARLY", "New", t(10, 30), 1, t(9, 0))
+    manager.mark_arrived("EARLY", t(9, 10))
+    manager.register_walk_in("W", "New", 2, t(9, 11))
+    assert manager.next_due(t(9, 12)) is None
+
+
+@pytest.mark.parametrize("blocker", ["emergency", "running emergency", "unavailable", "consultation",
+                                     "off shift", "break"])
+def test_next_due_is_empty_whenever_something_else_is_the_reason(manager, blocker):
+    manager.book_online("EARLY", "New", t(15, 0), 1, t(8, 0))
+    manager.register_walk_in("W", "New", 2, t(8, 1))
+    manager.mark_arrived("EARLY", t(8, 2))
+    now = t(8, 30) if blocker == "off shift" else t(9, 5)
+    if blocker == "consultation":
+        manager.start_consultation("W", now)
+    else:
+        manager.cancel("W", t(8, 3))
+    if blocker in ("emergency", "running emergency"):
+        manager.report_emergency(now)
+    if blocker == "running emergency":
+        manager.start_emergency(now)
+    if blocker == "unavailable":
+        manager.report_unavailable(now)
+    if blocker == "break":
+        now = manager.schedule.breaks[0][0]
+    assert manager.next_due(now) is None
+
+
+def test_next_due_changes_nothing(manager):
+    manager.book_online("EARLY", "New", t(10, 30), 1, t(9, 0))
+    manager.book_online("FLAG", "New", t(9, 10), 2, t(9, 0))
+    manager.mark_arrived("EARLY", t(9, 5))
+    events, last = len(manager.events), manager.visits["FLAG"].no_show_flagged
+    manager.next_due(t(9, 50))                        # past FLAG's no-show deadline
+    assert (len(manager.events), manager.visits["FLAG"].no_show_flagged) == (events, last)

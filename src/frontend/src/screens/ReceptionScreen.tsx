@@ -10,6 +10,7 @@ import { ConfirmDialog } from "../components/ConfirmDialog";
 import { LinkDisplay } from "../components/LinkDisplay";
 import { QueueTable } from "../components/QueueTable";
 import { TopBar } from "../components/TopBar";
+import { addDays, formatDate } from "../lib/format";
 import { PATIENT_TYPE_OPTIONS, toPatientType, type PatientTypeOption } from "../lib/patientType";
 import type { Doctor } from "../api/types";
 
@@ -17,7 +18,7 @@ type Pending = { kind: "cancel" | "confirm-no-show"; visitId: string; tokenNumbe
 type LinkKind = "register" | "book" | "replace";
 /** Built from the request's own frozen arguments, so a link is never shown beside another
  * patient's token or doctor. */
-type LinkResult = { doctorId: string; tokenNumber: number; patientLink: string };
+type LinkResult = { doctorId: string; day: string; tokenNumber: number; patientLink: string };
 
 export function ReceptionScreen() {
   const { today, setToday } = useAuth();
@@ -28,44 +29,61 @@ export function ReceptionScreen() {
   const activeDoctorId = doctorId || doctors[0]?.doctor_id || "";
   const doctor = doctors.find((d) => d.doctor_id === activeDoctorId);
 
+  // null is "today" itself, so the screen follows the server past midnight. A chosen day that
+  // has since become today (or passed) is today too.
+  const [chosenDay, setChosenDay] = useState<string | null>(null);
+  const viewDay = chosenDay && today && chosenDay > today ? chosenDay : (today ?? "");
+  const isFuture = viewDay !== (today ?? "");
+
   const queueQuery = usePolledQuery(
-    ["queue", activeDoctorId, today ?? ""],
-    (auto) => api.queue(activeDoctorId, today ?? "", auto),
-    { enabled: Boolean(activeDoctorId && today) },
+    ["queue", activeDoctorId, viewDay],
+    (auto) => api.queue(activeDoctorId, viewDay, auto),
+    { enabled: Boolean(activeDoctorId && viewDay) },
   );
   const queue = queueQuery.data;
   useEffect(() => {
     if (queue?.today) setToday(queue.today);
   }, [queue?.today, setToday]);
 
+  // Kept while another day's queue loads, so the day list does not empty itself.
+  const [lastDay, setLastDay] = useState<string | null>(null);
+  useEffect(() => {
+    if (queue?.last_bookable_day) setLastDay(queue.last_bookable_day);
+  }, [queue?.last_bookable_day]);
+  const futureDays: string[] = [];
+  for (let day = today ? addDays(today, 1) : ""; day && lastDay && day <= lastDay;
+    day = addDays(day, 1)) {
+    futureDays.push(day);
+  }
+
   const predictions = usePredictions(
     activeDoctorId,
-    today ?? "",
-    Boolean(activeDoctorId && today),
+    viewDay,
+    Boolean(activeDoctorId && viewDay) && !isFuture, // a future day has no estimates
     connectionLost,
   );
 
   const [patientType, setPatientType] = useState<PatientTypeOption | "">("");
-  const [slot, setSlot] = useState("");
+  const [slotTime, setSlotTime] = useState("");
   const [pending, setPending] = useState<Pending>(null);
 
   const refreshAfterAction = () => {
     queueQuery.refetchNow();
-    predictions.refetchNow();
+    if (!isFuture) predictions.refetchNow();
   };
 
   const register = useAction(
-    async (requestId: string, doctorId: string, patientType: PatientTypeOption | ""):
-      Promise<LinkResult> => {
+    async (requestId: string, doctorId: string, patientType: PatientTypeOption | "",
+      day: string): Promise<LinkResult> => {
       const made = await api.registerWalkIn(doctorId, toPatientType(patientType), requestId);
-      return { doctorId, tokenNumber: made.token_number, patientLink: made.patient_link };
+      return { doctorId, day, tokenNumber: made.token_number, patientLink: made.patient_link };
     },
   );
   const book = useAction(
     async (requestId: string, doctorId: string, patientType: PatientTypeOption | "",
       slot: string): Promise<LinkResult> => {
       const made = await api.bookOnline(doctorId, toPatientType(patientType), slot, requestId);
-      return { doctorId, tokenNumber: made.token_number, patientLink: made.patient_link };
+      return { doctorId, day: slot.slice(0, 10), tokenNumber: made.token_number, patientLink: made.patient_link };
     },
   );
   const cancel = useAction((requestId: string, visitId: string) => api.cancelVisit(visitId, requestId));
@@ -77,10 +95,10 @@ export function ReceptionScreen() {
     api.restoreNoShow(visitId, requestId),
   );
   const replaceLink = useAction(
-    async (requestId: string, visitId: string, doctorId: string, tokenNumber: number):
-      Promise<LinkResult> => {
+    async (requestId: string, visitId: string, doctorId: string, tokenNumber: number,
+      day: string): Promise<LinkResult> => {
       const made = await api.replaceLink(visitId, requestId);
-      return { doctorId, tokenNumber, patientLink: made.patient_link };
+      return { doctorId, day, tokenNumber, patientLink: made.patient_link };
     },
   );
 
@@ -122,30 +140,45 @@ export function ReceptionScreen() {
     if (shownKind) linkActions[shownKind].reset();
   }
 
+  /** Names what an action is about, with its day when that is not today. */
+  const dayNote = isFuture ? `, ${formatDate(viewDay)}` : "";
+
   function startRegister() {
-    if (register.start(activeDoctorId, activeDoctorId, patientType)) linkStarted("register");
+    const started = register.start(
+      activeDoctorId, activeDoctorId, patientType, today ?? "");
+    if (started) linkStarted("register");
   }
 
   function startBook() {
-    if (book.start(activeDoctorId, activeDoctorId, patientType, slot)) linkStarted("book");
+    const started = book.start(
+      `${activeDoctorId}${dayNote}`, activeDoctorId, patientType, `${viewDay}T${slotTime}`);
+    if (started) linkStarted("book");
   }
 
   function startReplace(visitId: string, tokenNumber: number) {
     const started = replaceLink.start(
-      `token ${tokenNumber}`, visitId, activeDoctorId, tokenNumber);
+      `token ${tokenNumber}${dayNote}`, visitId, activeDoctorId, tokenNumber, viewDay);
     if (started) linkStarted("replace");
   }
 
   function closeLink() {
     clearLinkBox();
     setPatientType("");
-    setSlot("");
+    setSlotTime("");
     refreshAfterAction();
   }
 
+  // Changing the doctor or the day clears only a finished link box.
   function changeDoctor(next: string) {
     clearLinkBox();
     setDoctorId(next);
+  }
+
+  function changeDay(next: string | null) {
+    clearLinkBox();
+    setPending(null);
+    setSlotTime("");
+    setChosenDay(next);
   }
 
   const currentVisit = queue?.visits.find((v) => v.visit_id === queue.current_visit_id);
@@ -197,6 +230,7 @@ export function ReceptionScreen() {
           key={linkResult.patientLink}
           doctorId={linkResult.doctorId}
           tokenNumber={linkResult.tokenNumber}
+          date={linkResult.day !== today ? linkResult.day : undefined}
           patientLink={linkResult.patientLink}
           onClose={closeLink}
         />
@@ -211,17 +245,44 @@ export function ReceptionScreen() {
             </option>
           ))}
         </select>
+        <label>
+          Day
+          <select
+            aria-label="Day"
+            value={isFuture ? viewDay : ""}
+            onChange={(e) => changeDay(e.target.value || null)}
+          >
+            <option value="">Today{today ? ` (${formatDate(today)})` : ""}</option>
+            {futureDays.map((day) => (
+              <option key={day} value={day}>
+                {formatDate(day)}
+              </option>
+            ))}
+          </select>
+        </label>
       </section>
+
+      {isFuture && (
+        <Banner kind="warning">
+          Showing {formatDate(viewDay)}, not today.{" "}
+          <button type="button" onClick={() => changeDay(null)}>
+            Back to today
+          </button>
+        </Banner>
+      )}
 
       <section className="panel">
         <h2>Register or book a patient</h2>
         {!doctorActive && (
           <Banner kind="info">This doctor is inactive and cannot take new patients.</Banner>
         )}
-        {doctorActive && !canRegisterWalkIn && (
+        {isFuture && queue && !queue.working && (
+          <Banner kind="info">This doctor does not work on {formatDate(viewDay)}.</Banner>
+        )}
+        {!isFuture && doctorActive && !canRegisterWalkIn && (
           <Banner kind="info">
             Walk-ins cannot register: this doctor is not working today. Bookings for another day
-            are still allowed.
+            are still allowed: choose the day above.
           </Banner>
         )}
         <label>
@@ -240,29 +301,31 @@ export function ReceptionScreen() {
             ))}
           </select>
         </label>
-        <div className="form-row">
-          <button
-            type="button"
-            className="primary"
-            disabled={!canRegisterWalkIn || !patientType || register.isPending || connectionLost}
-            onClick={startRegister}
-          >
-            {register.isPending ? "Working…" : "Register walk-in"}
-          </button>
-        </div>
+        {!isFuture && (
+          <div className="form-row">
+            <button
+              type="button"
+              className="primary"
+              disabled={!canRegisterWalkIn || !patientType || register.isPending || connectionLost}
+              onClick={startRegister}
+            >
+              {register.isPending ? "Working…" : "Register walk-in"}
+            </button>
+          </div>
+        )}
         <label>
-          Booking slot
+          Booking time on {isFuture ? formatDate(viewDay) : "today"}
           <input
-            type="datetime-local"
+            type="time"
             step={300}
-            value={slot}
-            onChange={(e) => setSlot(e.target.value)}
+            value={slotTime}
+            onChange={(e) => setSlotTime(e.target.value)}
           />
         </label>
         <div className="form-row">
           <button
             type="button"
-            disabled={!canBook || !patientType || !slot || book.isPending || connectionLost}
+            disabled={!canBook || !patientType || !slotTime || !viewDay || book.isPending || connectionLost}
             onClick={startBook}
           >
             {book.isPending ? "Working…" : "Book online slot"}
@@ -281,7 +344,8 @@ export function ReceptionScreen() {
       {queue && (
         <section className="panel">
           <h2>
-            Today's queue {statusBadge && <span className="tag">{statusBadge}</span>}
+            {isFuture ? `Bookings for ${formatDate(viewDay)}` : "Today's queue"}{" "}
+            {statusBadge && <span className="tag">{statusBadge}</span>}
           </h2>
           <QueueTable
             visits={queue.visits}
@@ -291,13 +355,14 @@ export function ReceptionScreen() {
             outOfDate={predictions.outOfDate}
             computedAt={predictions.computedAt}
             currentVisitId={queue.current_visit_id}
+            bookingsOnly={isFuture}
             renderActions={(visit) => (
               <div className="row-actions">
-                {visit.status === "booked" && (
+                {!isFuture && visit.status === "booked" && (
                   <button
                     type="button"
                     disabled={connectionLost || arrive.isPending}
-                    onClick={() => arrive.start(`token ${visit.token_number}`, visit.visit_id)}
+                    onClick={() => arrive.start(`token ${visit.token_number}${dayNote}`, visit.visit_id)}
                   >
                     {arrive.isPending ? "Working…" : "Mark arrived"}
                   </button>
@@ -328,7 +393,7 @@ export function ReceptionScreen() {
                   <button
                     type="button"
                     disabled={connectionLost || restoreNoShow.isPending}
-                    onClick={() => restoreNoShow.start(`token ${visit.token_number}`, visit.visit_id)}
+                    onClick={() => restoreNoShow.start(`token ${visit.token_number}${dayNote}`, visit.visit_id)}
                   >
                     {restoreNoShow.isPending ? "Working…" : "Restore"}
                   </button>
@@ -368,7 +433,7 @@ export function ReceptionScreen() {
           confirmDisabled={connectionLost}
           onCancel={() => setPending(null)}
           onConfirm={() => {
-            const label = `token ${pending.tokenNumber}`;
+            const label = `token ${pending.tokenNumber}${dayNote}`;
             if (pending.kind === "cancel") cancel.start(label, pending.visitId);
             else confirmNoShow.start(label, pending.visitId);
             setPending(null);

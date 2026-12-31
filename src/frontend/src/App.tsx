@@ -3,8 +3,9 @@ import { AuthProvider, useAuth } from "./auth/AuthContext";
 import { LoginPage } from "./screens/LoginPage";
 import { ReceptionScreen } from "./screens/ReceptionScreen";
 import { CareScreen } from "./screens/CareScreen";
-import { AdminPlaceholder } from "./screens/AdminPlaceholder";
+import { AdminScreen } from "./screens/admin/AdminScreen";
 import { Banner } from "./components/Banner";
+import { SignOutRefusal } from "./components/SignOutRefusal";
 
 function SignOutBlocked() {
   const { logout } = useAuth();
@@ -16,6 +17,7 @@ function SignOutBlocked() {
           Try again
         </button>
       </Banner>
+      <SignOutRefusal />
     </div>
   );
 }
@@ -29,7 +31,7 @@ function HomeForRole() {
     case "Doctor":
       return <CareScreen />;
     case "Admin":
-      return <AdminPlaceholder />;
+      return <AdminScreen />;
     default:
       return null;
   }
